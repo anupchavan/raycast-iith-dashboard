@@ -42,14 +42,21 @@ jobs:
           const version = process.env.VERSION;
           assert.match(version, /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
           const lock = require("./package-lock.json");
-          assert.equal(require("./package.json").version, version);
+          const manifest = require("./package.json");
+          assert.equal(manifest.version, version);
+          assert.equal(manifest.owner, "iith");
+          assert.equal(manifest.access, "private");
           assert.equal(lock.version, version);
           assert.equal(lock.packages[""].version, version);
           const notes = require("node:fs").readFileSync(`.github/release-notes/${version}.md`, "utf8");
           assert.ok(notes.trim(), "Write release notes before releasing");
           NODE
       - run: npm ci
-      - run: npm run lint -- -I
+      # ray lint requires a signed-in member to look up the private IITH organization.
+      - name: Lint and check formatting
+        run: |
+          npm exec -- eslint src
+          npm exec -- prettier --check src
       - run: npm test
       - name: Build and typecheck Dashboard
         run: |
