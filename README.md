@@ -1,6 +1,6 @@
 # IIT Hyderabad Dashboard for Raycast
 
-[Changelog](CHANGELOG.md) · [Report a bug](https://github.com/anupchavan/raycast-iith-dashboard/issues)
+[Changelog](CHANGELOG.md) · [Privacy](PRIVACY.md) · [MIT license](LICENSE) · [Report a bug](https://github.com/anupchavan/raycast-iith-dashboard/issues)
 
 The source is public. The [Raycast listing](https://www.raycast.com/iith/dashboard) is available to members of the IITH Raycast organization. Pulse requires an institute account.
 
@@ -38,13 +38,15 @@ For segment dates and holiday exclusions, use Export Calendar as ICS. The bundle
 - **Time Format** *(extension)*: Display class times and deadlines in 12-hour (`2:30 PM`) or 24-hour (`14:30`) format.
 - **Next Class** *(command)*: Customize menu bar text (`Course Code and Time`, `Course Name and Time`, or `Icon Only`), whether to show the room, how far ahead to show the next class, and whether to hide the menu bar icon outside class hours.
 
-## Privacy and Security
+## Privacy and security
 
-- Disha requests go to `pulse.iith.ac.in` and mess registration uses `hostel.disha.iith.ac.in`. Public data comes from IIT Hyderabad’s website, linked Google Sheets and the Lambda IITH Dashboard at `api.iith.dev` (transport and dining).
-- Tokens are stored only in Raycast's encrypted `LocalStorage` — never in preferences, cache files, lock files, or logs.
-- Logging out revokes the session on Disha and wipes all cached academic data across every cache namespace.
-- Next Class reads its local timetable on minute ticks. Opening the menu can refresh bus schedules. Mess Menu can fetch the public menu when its daily cache expires or you refresh it.
-- Every write operation (queueing a course add or drop, discarding a draft item, submitting course registration, submitting anonymous course feedback, or registering for a mess) requires an explicit user action followed by a confirmation dialog.
+Dashboard connects directly to institute services. It saves your session in Raycast’s encrypted local storage and keeps a separate cache of information such as grades and timetables. **Log Out** removes the local session, clears cached data on a best-effort basis and asks Pulse to revoke the session.
+
+Read the [privacy notice](PRIVACY.md) for details about sign-in, external services, exports and clearing your data.
+
+## License
+
+The extension code is available under the [MIT License](LICENSE). The [Dashboard icon](assets/ICON-LICENSE.md) and [meal photos](assets/dishes/CREDITS.md) have separate credits and licensing terms. The code license does not grant rights to third-party course material or institute marks.
 
 This is an unofficial extension for IIT Hyderabad students and is not affiliated with or endorsed by IIT Hyderabad.
 
