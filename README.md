@@ -55,3 +55,12 @@ This is an unofficial extension for IIT Hyderabad students and is not affiliated
 Run `npm ci`, then `npm test` for the offline tests. Use `npm run dev` to load the extension in Raycast.
 
 Use fictional data in bug reports. Remove student IDs, grades, login codes, tokens and personal details from logs and screenshots.
+
+## GitHub releases
+
+1. Run `npm version 1.1.4 --no-git-tag-version` with the intended version. Use three numbers without a leading `v`.
+2. Update [the changelog](CHANGELOG.md) and write the release body in `.github/release-notes/1.1.4.md`, using the same version. Commit and push these changes.
+3. In **Actions → Release Dashboard → Run workflow**, select the branch and enter the version. **Check only** validates the release without creating a tag or draft. Pushing a matching version tag also runs the workflow.
+4. Review the draft under **Releases** and publish it. Use only the version number as the title.
+
+The workflow prepares a public GitHub source release. Publishing to the private IITH Raycast Store is a separate step.
