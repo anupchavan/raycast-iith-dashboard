@@ -1,0 +1,11 @@
+node_modules
+dist
+raycast-env.d.ts
+.DS_Store
+.env
+.env.*
+*.log
+*.pem
+*.key
+_review/
+_to_delete/

@@ -1,0 +1,341 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "dashboard",
+  "version": "1.1.3",
+  "title": "Dashboard",
+  "description": "Your IIT Hyderabad timetable and next class in the menu bar, courses and grades, course registration, feedback, and mess registration through Disha.",
+  "icon": "disha-icon.png",
+  "author": "anupchavan",
+  "owner": "iith",
+  "access": "private",
+  "platforms": [
+    "macOS",
+    "Windows"
+  ],
+  "categories": [
+    "Productivity"
+  ],
+  "license": "MIT",
+  "preferences": [
+    {
+      "name": "email",
+      "title": "Institute Email",
+      "description": "Your IIT Hyderabad email address used to log in to Disha.",
+      "type": "textfield",
+      "required": true,
+      "placeholder": "student@iith.ac.in"
+    },
+    {
+      "name": "timeFormat",
+      "title": "Time Format",
+      "description": "How class times and deadlines are displayed across these commands.",
+      "type": "dropdown",
+      "required": false,
+      "default": "12h",
+      "data": [
+        {
+          "title": "12-Hour (2:30 PM)",
+          "value": "12h"
+        },
+        {
+          "title": "24-Hour (14:30)",
+          "value": "24h"
+        }
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "timetable",
+      "title": "My Timetable",
+      "icon": "icon-timetable.png",
+      "description": "View your daily and weekly class schedule with times, rooms, segment filters, and calendar export.",
+      "keywords": [
+        "schedule",
+        "classes",
+        "room",
+        "slot",
+        "lecture",
+        "calendar",
+        "disha",
+        "iith"
+      ],
+      "mode": "view"
+    },
+    {
+      "name": "next-class",
+      "title": "Next Class",
+      "icon": "icon-next-class.png",
+      "description": "See your current or next class and room in the menu bar, read from your cached timetable with no network requests.",
+      "keywords": [
+        "schedule",
+        "timetable",
+        "upcoming",
+        "menu bar",
+        "room",
+        "disha",
+        "iith"
+      ],
+      "mode": "menu-bar",
+      "interval": "1m",
+      "disabledByDefault": true,
+      "preferences": [
+        {
+          "name": "displayMode",
+          "title": "Menu Bar Text",
+          "description": "What appears next to the icon in the menu bar.",
+          "type": "dropdown",
+          "required": false,
+          "default": "code",
+          "data": [
+            {
+              "title": "Course Code and Time",
+              "value": "code"
+            },
+            {
+              "title": "Course Name and Time",
+              "value": "name"
+            },
+            {
+              "title": "Icon Only",
+              "value": "icon"
+            }
+          ]
+        },
+        {
+          "name": "showRoom",
+          "title": "Details",
+          "label": "Show room in menu bar",
+          "description": "Include the lecture hall or room beside your current or next class in the menu bar.",
+          "type": "checkbox",
+          "required": false,
+          "default": true
+        },
+        {
+          "name": "lookAhead",
+          "title": "Upcoming Class",
+          "description": "How far ahead before a class starts to show its title in the menu bar.",
+          "type": "dropdown",
+          "required": false,
+          "default": "today",
+          "data": [
+            {
+              "title": "Today's Next Class",
+              "value": "today"
+            },
+            {
+              "title": "This Week's Next Class",
+              "value": "always"
+            },
+            {
+              "title": "From 15 Minutes Before",
+              "value": "15"
+            },
+            {
+              "title": "From 30 Minutes Before",
+              "value": "30"
+            },
+            {
+              "title": "From 1 Hour Before",
+              "value": "60"
+            }
+          ]
+        },
+        {
+          "name": "hideWhenIdle",
+          "title": "Visibility",
+          "label": "Hide menu bar item when no class is due",
+          "description": "Hide the menu bar icon completely outside class hours or between semesters.",
+          "type": "checkbox",
+          "required": false,
+          "default": false
+        }
+      ]
+    },
+    {
+      "name": "courses-grades",
+      "title": "Courses & Grades",
+      "icon": "icon-courses.png",
+      "description": "Browse your courses across every semester with instructors, rooms, letter grades, SGPA, and CGPA.",
+      "keywords": [
+        "grades",
+        "cgpa",
+        "sgpa",
+        "gpa",
+        "marks",
+        "results",
+        "courses",
+        "credits",
+        "instructor",
+        "transcript",
+        "disha",
+        "iith"
+      ],
+      "mode": "view"
+    },
+    {
+      "name": "registration",
+      "title": "Register for Courses",
+      "icon": "icon-registration.png",
+      "description": "Add and drop courses for the upcoming semester, check timetable conflicts and deadlines, and submit changes.",
+      "keywords": [
+        "add",
+        "drop",
+        "elective",
+        "basket",
+        "enrollment",
+        "credits",
+        "catalog",
+        "disha",
+        "iith"
+      ],
+      "mode": "view"
+    },
+    {
+      "name": "course-feedback",
+      "title": "Course Feedback",
+      "icon": "icon-feedback.png",
+      "description": "Rate your courses and instructors so Disha releases your semester grades.",
+      "keywords": [
+        "feedback",
+        "rating",
+        "instructor",
+        "faculty",
+        "evaluation",
+        "grades",
+        "survey",
+        "disha",
+        "iith"
+      ],
+      "mode": "view"
+    },
+    {
+      "name": "mess-registration",
+      "title": "Mess Registration",
+      "icon": "icon-mess.png",
+      "description": "Choose your mess, dining hall and meal plan, and check seat counts.",
+      "keywords": [
+        "mess",
+        "dining",
+        "hostel",
+        "udh",
+        "ldh",
+        "veg",
+        "non-veg",
+        "food",
+        "meal",
+        "disha",
+        "iith"
+      ],
+      "mode": "view"
+    },
+    {
+      "name": "daily-mess-menu",
+      "title": "Mess Menu",
+      "icon": "icon-mess.png",
+      "description": "Browse the day's mess menu by meal, with dish photos. Menu from the IITH Dashboard (Lambda IITH).",
+      "keywords": [
+        "food",
+        "lunch",
+        "dinner",
+        "breakfast"
+      ],
+      "mode": "view",
+      "preferences": [
+        {
+          "name": "diningHall",
+          "title": "Dining Hall",
+          "description": "Which dining hall's menu to show. Automatic uses your registered hall from Mess Registration, falling back to Upper Dining Hall.",
+          "type": "dropdown",
+          "required": false,
+          "default": "auto",
+          "data": [
+            {
+              "title": "Automatic (Registered Hall)",
+              "value": "auto"
+            },
+            {
+              "title": "Upper Dining Hall (UDH)",
+              "value": "UDH"
+            },
+            {
+              "title": "Lower Dining Hall (LDH)",
+              "value": "LDH"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "widgets": [
+    {
+      "name": "next-class",
+      "title": "Next Class",
+      "description": "Shows your current and upcoming classes from your cached timetable.",
+      "icon": "icon-next-class.png"
+    },
+    {
+      "name": "deadlines",
+      "title": "Deadlines",
+      "description": "Shows upcoming course registration, add/drop, and course feedback deadlines from your cached IIT Hyderabad data.",
+      "icon": "icon-registration.png"
+    },
+    {
+      "name": "mess-menu",
+      "title": "Mess Menu",
+      "description": "Shows the current or next meal at your dining hall. Menu from the IITH Dashboard (Lambda IITH).",
+      "icon": "icon-mess.png",
+      "preferences": [
+        {
+          "name": "diningHall",
+          "title": "Dining Hall",
+          "description": "Which dining hall's menu to show. Automatic uses your registered hall from Mess Registration, falling back to Upper Dining Hall.",
+          "type": "dropdown",
+          "required": false,
+          "default": "auto",
+          "data": [
+            {
+              "title": "Automatic (Registered Hall)",
+              "value": "auto"
+            },
+            {
+              "title": "Upper Dining Hall (UDH)",
+              "value": "UDH"
+            },
+            {
+              "title": "Lower Dining Hall (LDH)",
+              "value": "LDH"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "^2.16.1",
+    "@raycast/utils": "^2.3.3"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "^2.2.0",
+    "@types/node": "22.19.17",
+    "@types/react": "^19.3.0",
+    "eslint": "^10.5.0",
+    "prettier": "^3.8.5",
+    "typescript": "^6.0.3"
+  },
+  "scripts": {
+    "build": "ray build",
+    "dev": "ray develop",
+    "fix-lint": "ray lint --fix",
+    "lint": "ray lint",
+    "prepublishOnly": "echo \"\\n\\nUse npm run publish to publish to the Raycast store, not npm.\\n\\n\" && exit 1",
+    "publish": "npx @raycast/api@latest publish",
+    "test": "node --test \"tests/*.test.cjs\""
+  },
+  "keywords": [
+    "iith",
+    "iit hyderabad",
+    "pulse",
+    "student portal"
+  ]
+}

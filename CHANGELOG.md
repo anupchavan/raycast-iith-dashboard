@@ -1,0 +1,46 @@
+# Dashboard Changelog
+
+## [1.1.3 — Public source and release notes] - 2026-12-23
+
+- Browse the [source code](https://github.com/anupchavan/raycast-iith-dashboard) and [release notes](https://github.com/anupchavan/raycast-iith-dashboard/blob/main/CHANGELOG.md) without signing in.
+- Removed two unrelated catalog entries and omitted unverified document links from the bundled course descriptions.
+
+## [1.1.2 — Courses during Pulse outages] - 2026-12-23
+
+- After a successful course sync, Courses & Grades saves your course list. If Pulse cannot refresh it, Dashboard shows when the list was saved and still checks for new grades.
+- If there is no saved list yet, Dashboard explains when Pulse Academics is unavailable. Registration continues to require live course data.
+
+## [1.1.1 — Missing grades and faster refreshes] - 2026-12-23
+
+- Fixed an issue where grades released after a semester ended could stay blank and leave credits out of SGPA and CGPA.
+- Courses & Grades checks incomplete semesters each time you open it. Complete past semesters reuse saved grades for up to six hours to reduce requests to Pulse.
+- Use **Refresh** to check every semester immediately, including recently corrected grades. Saved grades remain available if a grade request fails.
+
+## [1.1.0 — Spring timetable and course registration] - 2026-12-23
+
+### Course registration
+
+- Search by course code or title to find courses even when they clash with your timetable. See which classes overlap and why a course may be unavailable.
+- Choose **Replace Conflicting Course** to review the courses that would be removed. Confirm to update your draft, then use **Submit Pending Changes** to send it to Pulse. Unrelated changes stay in your draft.
+- If your draft changes while you’re confirming it, Dashboard stops so you can review the latest changes before submitting.
+
+### Timetable and widgets
+
+- My Timetable, Next Class and calendar exports now follow the spring 2027 teaching segments, holidays and breaks.
+- Apple Calendar exports preserve events you added yourself. The Deadlines widget shows the earliest deadlines first.
+
+### Grades, dining and sign-in
+
+- Academic Summary now distinguishes earned credits from credits used for GPA and counts completed courses in partially graded semesters.
+- Mess Menu keeps the last saved menu if a refresh returns unreadable data. Mess Registration ignores seat counts from a different session.
+- A delayed sign-in response can no longer replace a newer session.
+
+## [Initial Version]
+
+- **My Timetable**: daily and weekly classes in India Standard Time with live Now and Up Next indicators, segment filters, course details, and export to Apple Calendar or an .ics file
+- **Next Class**: menu bar item with your current or next class and room, read only from the timetable cached by My Timetable
+- **Courses & Grades**: courses and letter grades for every semester with SGPA, CGPA, and an Academic Summary
+- **Register for Courses**: add and drop courses with timetable conflict checks, deadlines, history, and a confirmation before every change
+- **Course Feedback**: rate courses and instructors so Disha releases your grades
+- **Mess Registration**: choose your mess, dining hall and meal plan, and check seat counts
+- Log in with a one-time password sent to your institute email, and choose 12-hour or 24-hour times
