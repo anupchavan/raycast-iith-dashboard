@@ -190,26 +190,7 @@ function Registration() {
         .filter((id): id is string => !!id),
     [pending],
   );
-  const queuedDropIds = useMemo(
-    () =>
-      pending
-        .filter(isDrop)
-        .map((x) => x.offering_id)
-        .filter((id): id is string => !!id),
-    [pending],
-  );
-
-  // Exclude courses already queued for drop so Add Course sees their time slots as freed.
-  const activeMeetings = useMemo(() => {
-    const dropSet = new Set(queuedDropIds);
-    const dropCodes = new Set(
-      pending
-        .filter(isDrop)
-        .map((x) => x.course_code)
-        .filter(Boolean),
-    );
-    return (data?.meetings ?? []).filter((m) => !(m.offeringId && dropSet.has(m.offeringId)) && !dropCodes.has(m.code));
-  }, [data?.meetings, queuedDropIds, pending]);
+  const pendingDrops = useMemo(() => pending.filter(isDrop), [pending]);
 
   // Most courses share the semester's default deadlines; show dates in CourseDetail only when they differ.
   const usualDeadlines = useMemo(() => {
@@ -365,7 +346,8 @@ function Registration() {
       initialSearch={search}
       registeredIds={registeredIds}
       queuedAddIds={queuedAddIds}
-      myMeetings={activeMeetings}
+      myMeetings={data?.meetings ?? []}
+      pendingDrops={pendingDrops}
       takenBefore={data?.takenBefore ?? {}}
       onQueued={revalidate}
     />

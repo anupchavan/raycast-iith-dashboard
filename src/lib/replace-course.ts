@@ -1,12 +1,45 @@
 import type { disha, RegisterBody } from "./api";
 import { phaseOf } from "./offerings";
-import { classes, findConflicts, meetingsFromCourses, parseMeetings, ScheduleConflict } from "./timetable";
+import {
+  ClassMeeting,
+  classes,
+  findConflicts,
+  meetingsFromCourses,
+  parseMeetings,
+  ScheduleConflict,
+} from "./timetable";
 import type { Draft, DraftItem, Offering, Validation } from "./types";
 
 type Client = Pick<
   ReturnType<typeof disha>,
   "available" | "draft" | "myCourses" | "timetable" | "validate" | "queueDrop" | "queueAdd" | "removeDraftItem"
 >;
+
+export function isSlotClash(o: Offering) {
+  return (
+    ["105", "SLOT_CONFLICT"].includes(String(o.ineligibility_code)) ||
+    /already have a course in this timetable slot/i.test(o.ineligibility_message ?? "")
+  );
+}
+
+// Pulse can still report an occupied slot until a pending drop is submitted.
+// Keep that meeting for the replacement preview and verify its draft item before any write.
+export function registrationConflicts(
+  target: Offering,
+  meetings: ClassMeeting[],
+  drops: DraftItem[],
+): ScheduleConflict[] {
+  return findConflicts(target, meetings).flatMap((conflict) => {
+    const drop = drops.find((d) =>
+      conflict.withOfferingId && d.offering_id
+        ? d.offering_id === conflict.withOfferingId
+        : d.course_code === conflict.withCode,
+    );
+    if (!drop) return [conflict];
+    if (!isSlotClash(target)) return [];
+    return [{ ...conflict, pendingDropId: drop.id }];
+  });
+}
 
 function changed(): never {
   throw new Error("Registration has changed. Refresh and review the conflicts again.");
@@ -109,14 +142,10 @@ export async function replaceCourse(
   )
     changed();
 
-  const drops = new Set(pending.filter((x) => x.action?.toLowerCase() === "drop").map((x) => x.offering_id));
-  const active = registered.filter((c) => !drops.has(c.offering_id));
-  const meetings = classes(timetable.items, registered, period).filter((m) =>
-    m.offeringId
-      ? !drops.has(m.offeringId)
-      : !registered.some((c) => c.course_code === m.code && drops.has(c.offering_id)),
-  );
-  if (!timetable.items.length) meetings.push(...meetingsFromCourses(active));
+  const drops = pending.filter((x) => x.action?.toLowerCase() === "drop");
+  const meetings = timetable.items.length
+    ? classes(timetable.items, registered, period)
+    : meetingsFromCourses(registered);
   const adds = pending.filter((x) => x.action?.toLowerCase() === "add");
   for (const x of adds) {
     const o = byId.get(x.offering_id!);
@@ -132,13 +161,13 @@ export async function replaceCourse(
     }
   }
 
-  const conflicts = findConflicts(target, meetings);
+  const conflicts = registrationConflicts(target, meetings, drops);
   const codes = new Set(confirmed.map((c) => c.withCode));
   if (conflicts.some((c) => !codes.has(c.withCode)) || new Set(conflicts.map((c) => c.withCode)).size !== codes.size)
     changed();
 
   const plan = [...codes].map((code) => {
-    const matches = active.filter((c) => c.course_code === code);
+    const matches = registered.filter((c) => c.course_code === code);
     const queued = adds.filter((x) => byId.get(x.offering_id!)?.course_code === code);
     const id = matches[0]?.offering_id ?? queued[0]?.offering_id;
     if (
@@ -148,6 +177,9 @@ export async function replaceCourse(
       [...confirmed, ...conflicts].some((c) => c.withCode === code && c.withOfferingId && c.withOfferingId !== id)
     )
       changed();
+    const drop = drops.find((x) => x.offering_id === id);
+    if ([...confirmed, ...conflicts].some((c) => c.withCode === code && c.pendingDropId !== drop?.id)) changed();
+    if (drop) return undefined;
     const windows = matches[0]?.windows;
     if (windows && !windows.drop_open && !windows.registration_open)
       throw new Error(`The drop window for ${code} is closed.`);
@@ -160,7 +192,9 @@ export async function replaceCourse(
   const failures = preflight.checks?.filter((c) => !c.passed) ?? [];
   if (
     !preflight.eligible &&
-    (failures.length ? failures.some((c) => c.name !== "slot_conflict") : String(preflight.code) !== "105")
+    (failures.length
+      ? failures.some((c) => c.name !== "slot_conflict")
+      : !["105", "SLOT_CONFLICT"].includes(String(preflight.code)))
   ) {
     throw reason(preflight, `Disha refused ${target.course_code}.`);
   }
@@ -169,7 +203,9 @@ export async function replaceCourse(
   let expected = pending;
   const undo: { before: DraftItem[]; reverse: () => Promise<void> }[] = [];
   try {
-    for (const { code, id, item, restore } of plan) {
+    for (const change of plan) {
+      if (!change) continue;
+      const { code, id, item, restore } = change;
       if (!sameItems(await read(), expected)) changed();
       const before = expected;
       if (item && restore) {
@@ -197,7 +233,7 @@ export async function replaceCourse(
         });
       }
     }
-    const check = await validate();
+    const check = undo.length ? await validate() : preflight;
     if (!check.eligible) throw reason(check, `Disha refused ${target.course_code}.`);
     if (!sameItems(await read(), expected)) changed();
     const result = await client.queueAdd(body);

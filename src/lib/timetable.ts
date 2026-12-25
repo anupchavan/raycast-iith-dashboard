@@ -30,6 +30,7 @@ export type ClassMeeting = ParsedMeeting & {
 export type ScheduleConflict = {
   withCode: string;
   withOfferingId?: string;
+  pendingDropId?: string;
   withName: string;
   day: number;
   start: string;

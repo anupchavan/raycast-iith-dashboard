@@ -28,7 +28,7 @@ function loadHelper() {
     else delete require.extensions[".ts"];
   }
 }
-const { replaceCourse, sameItems } = loadHelper();
+const { replaceCourse, sameItems, registrationConflicts } = loadHelper();
 const period = "mock semester";
 const times = "Mon 08:00-09:25; Thu 13:00-14:25";
 function course(id) {
@@ -84,7 +84,7 @@ function fixture() {
     replaceCourse(api, period, target, confirmed, { offering_id: "T", registration_type: "Regular", basket_id: "b" }, [
       "Q",
     ]);
-  return { run, api, registered, confirmed, pending, unrelated, queued, writes };
+  return { target, run, api, registered, confirmed, pending, unrelated, queued, writes };
 }
 
 test("replace every conflict once and preserve unrelated pending changes", async () => {
@@ -187,4 +187,64 @@ test("submit accepts reorder but rejects edited options or swapped offerings", (
     changed[0][key] = "other";
     assert.equal(sameItems(pending, changed), false, key);
   }
+});
+
+function pendingDrop(mixed = false) {
+  const f = fixture();
+  if (!mixed) {
+    f.pending.shift();
+    f.confirmed.pop();
+  }
+  Object.assign(f.target, {
+    eligible: false,
+    ineligibility_code: "SLOT_CONFLICT",
+    windows: { registration_open: true, add_open: false },
+  });
+  const drop = { id: "existing", action: "drop", offering_id: "R" };
+  f.pending.push(drop);
+  const meeting = { day: 0, start: "08:00", end: "09:25", code: "R", name: "Algorithms", offeringId: "R" };
+  const preview = (target) => registrationConflicts(target, [meeting], [drop]);
+  assert.deepEqual(preview(course("T")), []);
+  const conflicts = preview(f.target);
+  assert.equal(conflicts[0].withName, "Algorithms");
+  assert.equal(conflicts[0].pendingDropId, drop.id);
+  f.confirmed.splice(0, 1, ...conflicts);
+  return f;
+}
+
+test("a portal slot conflict names the pending drop and queues only the replacement", async () => {
+  const f = pendingDrop();
+  const original = structuredClone(f.pending);
+  await f.run();
+  assert.deepEqual(f.writes, ["add T"]);
+  assert.deepEqual(f.pending.slice(0, 2), original);
+});
+
+test("also remove a conflicting addition without repeating an existing drop", async () => {
+  const f = pendingDrop(true);
+  await f.run();
+  assert.deepEqual(f.writes, ["remove q", "add T"]);
+  assert.deepEqual(
+    f.pending.map((x) => x.id),
+    ["old", "existing", "new"],
+  );
+});
+
+test("stop if the confirmed drop was discarded or replaced", async () => {
+  for (const discarded of [true, false]) {
+    const f = pendingDrop();
+    if (discarded) f.pending.pop();
+    else f.pending.at(-1).id = "changed";
+    await assert.rejects(f.run, /Registration has changed/);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("a persistent portal refusal preserves the existing drop", async () => {
+  const f = pendingDrop();
+  const original = structuredClone(f.pending);
+  f.api.validate = () => ({ eligible: false, code: "SLOT_CONFLICT", message: "Slot still occupied" });
+  await assert.rejects(f.run, /Slot still occupied/);
+  assert.deepEqual(f.writes, []);
+  assert.deepEqual(f.pending, original);
 });

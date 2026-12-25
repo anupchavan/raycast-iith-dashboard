@@ -38,10 +38,10 @@ import {
   loadPublicCourses,
   sheetsMatchPeriod,
 } from "../lib/public-courses";
-import { replaceCourse } from "../lib/replace-course";
+import { registrationConflicts, isSlotClash, replaceCourse } from "../lib/replace-course";
 import { api } from "../lib/session";
-import { ClassMeeting, DAYS, ScheduleConflict, findConflicts, parseMeetings } from "../lib/timetable";
-import { Offering, Validation } from "../lib/types";
+import { ClassMeeting, DAYS, ScheduleConflict, parseMeetings } from "../lib/timetable";
+import { DraftItem, Offering, Validation } from "../lib/types";
 import { deadlines } from "../lib/windows";
 import { CommonActions, CopyCourseActions } from "./common";
 
@@ -55,7 +55,7 @@ type Props = {
   registeredIds: string[];
   /** Offerings already queued to be added in the draft. */
   queuedAddIds: string[];
-  /** Student's active timetable meetings (excluding courses queued for drop). */
+  pendingDrops: DraftItem[];
   myMeetings: ClassMeeting[];
   /** Course code to the earlier semester the student took it in. */
   takenBefore: Record<string, string>;
@@ -69,7 +69,10 @@ function conflictsText(conflicts: ScheduleConflict[], withTimes = true): string 
   const byCourse = new Map<string, { name: string; times: string[] }>();
   for (const c of conflicts) {
     const day = DAYS[c.day]?.slice(0, 3) ?? "";
-    const entry = byCourse.get(c.withCode) ?? { name: courseName(c.withName), times: [] };
+    const entry = byCourse.get(c.withCode) ?? {
+      name: courseName(c.withName) + (c.pendingDropId ? " (drop pending)" : ""),
+      times: [],
+    };
     entry.times.push(`${day}\u00a0${clock(c.start)}\u00a0– ${clock(c.end)}`);
     byCourse.set(c.withCode, entry);
   }
@@ -80,10 +83,6 @@ function conflictsText(conflicts: ScheduleConflict[], withTimes = true): string 
     .join("; ");
 }
 
-/** Disha refuses a second course in a slot you already hold (code 105). */
-const isSlotClash = (o: Offering) =>
-  String(o.ineligibility_code ?? "") === "105" ||
-  /already have a course in this timetable slot/i.test(o.ineligibility_message ?? "");
 /** Disha says adding is shut for this offering's segments, so /validate would only refuse it. */
 const isClosed = (o: Offering) => o.windows?.registration_open === false && o.windows?.add_open === false;
 
@@ -94,6 +93,7 @@ export function AddCourse({
   registeredIds,
   queuedAddIds,
   myMeetings,
+  pendingDrops,
   takenBefore,
   onQueued,
   initialSearch,
@@ -179,7 +179,7 @@ export function AddCourse({
     const takenAgainList: Row[] = [];
 
     for (const o of shown) {
-      const conflicts = findConflicts(o, effectiveMeetings);
+      const conflicts = registrationConflicts(o, effectiveMeetings, pendingDrops);
       if (o.eligible === false) {
         if (takenBefore[o.course_code] && !o.requires_backlog) takenList.push({ offering: o, conflicts });
         else if (isSlotClash(o)) slotTakenList.push({ offering: o, conflicts });
@@ -205,7 +205,7 @@ export function AddCourse({
       taken: takenList,
       takenAgain: takenAgainList,
     };
-  }, [shown, effectiveMeetings, takenBefore]);
+  }, [shown, effectiveMeetings, pendingDrops, takenBefore]);
   const hiddenCount = slotTaken.length + ineligible.length + taken.length;
 
   // Search all offerings regardless of the saved browsing preference.
@@ -512,7 +512,11 @@ function AddCourseForm(props: {
   const { roll, period, offering: o, conflicts, onQueued, replacement } = props;
   const changes = [...new Map(conflicts.map((c) => [c.withCode, c])).values()].map(
     (c) =>
-      (c.withOfferingId && replacement?.queuedIds.includes(c.withOfferingId) ? "Remove pending add" : "Queue drop") +
+      (c.pendingDropId
+        ? "Keep pending drop"
+        : c.withOfferingId && replacement?.queuedIds.includes(c.withOfferingId)
+          ? "Remove pending add"
+          : "Queue drop") +
       " — " +
       c.withCode +
       " · " +

@@ -1,5 +1,10 @@
 # Dashboard Changelog
 
+## [1.1.4 — Course replacement] - 2026-12-25
+
+- Add Course now names the conflicting course even when its drop is already pending and Pulse still marks the slot as occupied.
+- Replace Conflicting Course keeps the pending drop and asks for confirmation before queuing the new course. If the drop changes during review, Dashboard stops and asks you to refresh.
+
 ## [1.1.3 — Public source and release notes] - 2026-12-23
 
 - Browse the [source code](https://github.com/anupchavan/raycast-iith-dashboard) and [release notes](https://github.com/anupchavan/raycast-iith-dashboard/blob/main/CHANGELOG.md) without signing in.
