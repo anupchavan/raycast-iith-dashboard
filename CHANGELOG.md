@@ -1,5 +1,11 @@
 # Dashboard Changelog
 
+## [1.2.1 — Registration conflicts] - 2026-12-25
+
+- If Disha rejects a course because of a timetable conflict, Dashboard shows the occupied slot and any overlapping courses it can identify.
+- If a drop is pending, Dashboard warns you when submitting could drop the original course without adding its replacement. **Review Pending Changes** clears the search so you can see the full list.
+- Fixed a bug that could stop a replacement when Disha returned a slot conflict without an error code.
+
 ## [1.2.0 — Degree Progress] - 2026-12-25
 
 - Open **Courses & Grades → Degree Progress** to see earned credits, registered credits and what remains in each category.
