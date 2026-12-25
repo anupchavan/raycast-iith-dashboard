@@ -30,6 +30,7 @@ import {
   buildAcademicSummary,
   gradePoint,
   loadCoursesAndGrades,
+  mainDegree,
 } from "./lib/grades";
 import { useDisha } from "./lib/hooks";
 import { periodTitle } from "./lib/periods";
@@ -48,6 +49,10 @@ export default function Command() {
 
 function semesterSubtitle(s: Semester): string | undefined {
   if (s.started && s.visible && s.sgpa !== undefined) {
+    const main = mainDegree(s.courses);
+    if (main.credits < s.credits) {
+      return `Main degree SGPA ${main.gpa?.toFixed(2) ?? "–"} · All courses ${s.sgpa.toFixed(2)}`;
+    }
     // Mid-semester only some credits are graded; say so, or the header disagrees with the rows below.
     const graded =
       s.totalCredits > s.credits ? `${s.credits} of ${s.totalCredits} cr toward GPA` : creditsShort(s.credits);
@@ -213,7 +218,7 @@ function CoursesAndGrades() {
       {showOverall && (
         <List.Section title="Overall">
           <List.Item
-            title="CGPA"
+            title={summary.separateGpas.length ? "Main Degree CGPA" : "CGPA"}
             subtitle={showsDetail ? undefined : `${plural(summary.semesterRows.length, "semester")}`}
             keywords={["cgpa", "gpa", "sgpa", "summary", "credits", "overall"]}
             accessories={
@@ -230,7 +235,9 @@ function CoursesAndGrades() {
                       : []),
                     { text: { value: summary.cgpa!.toFixed(2), color: Color.PrimaryText }, tooltip: "CGPA" },
                     {
-                      text: creditsShort(summary.totalCompletedCredits),
+                      text: creditsShort(
+                        summary.separateGpas.length ? summary.gradedCredits : summary.totalCompletedCredits,
+                      ),
                       tooltip: `${creditsText(summary.totalCompletedCredits)} completed · ${creditsText(summary.gradedCredits)} toward CGPA`,
                     },
                   ]

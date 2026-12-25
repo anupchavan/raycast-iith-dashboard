@@ -106,8 +106,25 @@ export function buildSemesters(
   });
 }
 
+// Use the same labels as Course Type. Never infer a programme from the course
+// name, department or "Double Degree Core" (a different registration type).
+function separateType(c: GradedCourse): string | undefined {
+  const label = courseType(c.course?.elective_type).label;
+  if (label && /^double major core$/i.test(label)) return "Double Major Core";
+  if (label && /^double major elective$/i.test(label)) return "Double Major Elective";
+  return label &&
+    /\b(?:minors?|honou?rs?|(?:double|second(?:ary)?)[ -]+major)\b|^additional(?: courses?)?$/i.test(label)
+    ? label
+    : undefined;
+}
+
+// Handbook §§3.5.5 and 4.3.3 distinguish all-course SGPA from degree CGPA.
+export function mainDegree(courses: GradedCourse[]) {
+  return average(courses.filter((c) => !separateType(c)));
+}
+
 export function cgpa(semesters: Semester[]): { credits: number; cgpa?: number } {
-  const { credits, gpa } = average(semesters.flatMap((s) => s.courses));
+  const { credits, gpa } = mainDegree(semesters.flatMap((s) => s.courses));
   return { credits, cgpa: gpa };
 }
 
@@ -234,6 +251,7 @@ export type CreditBreakdown = {
 
 export type AcademicSummary = {
   cgpa?: number;
+  separateGpas: { label: string; credits: number; gpa: number }[];
   gradedCredits: number;
   totalCompletedCredits: number;
   inProgressCredits: number;
@@ -242,6 +260,7 @@ export type AcademicSummary = {
     period: string;
     title: string;
     sgpa?: number;
+    main: ReturnType<typeof mainDegree>;
     gradedCredits: number;
     totalCredits: number;
     courses: number;
@@ -257,9 +276,16 @@ export function buildAcademicSummary(courses: MyCourse[], semesters: Semester[],
   const visible = semesters.filter((s) => s.started && s.loaded && s.visible);
   const overall = cgpa(visible);
   const excludedSemesters = semesters.filter((s) => s.started && (!s.loaded || !s.visible)).length;
+  const separate = new Map<string, GradedCourse[]>();
   const counts = new Map<string, number>();
   for (const semester of visible) {
     for (const course of semester.courses) {
+      const label = separateType(course);
+      if (label) {
+        const group = separate.get(label) ?? [];
+        group.push(course);
+        separate.set(label, group);
+      }
       const letter = course.letter.trim().toUpperCase();
       counts.set(letter, (counts.get(letter) ?? 0) + 1);
     }
@@ -304,6 +330,7 @@ export function buildAcademicSummary(courses: MyCourse[], semesters: Semester[],
       period: s.period,
       title: periodTitle(s.period),
       sgpa: s.sgpa,
+      main: mainDegree(s.courses),
       gradedCredits: s.credits,
       totalCredits: s.totalCredits,
       courses: new Set(
@@ -317,6 +344,10 @@ export function buildAcademicSummary(courses: MyCourse[], semesters: Semester[],
 
   return {
     cgpa: overall.cgpa,
+    separateGpas: [...separate].flatMap(([label, courses]) => {
+      const { credits, gpa } = average(courses);
+      return gpa === undefined ? [] : [{ label, credits, gpa }];
+    }),
     gradedCredits: overall.credits,
     totalCompletedCredits: creditByFamily.reduce((n, f) => n + f.completedCredits, 0),
     inProgressCredits: creditByFamily.reduce((n, f) => n + f.inProgressCredits, 0),
@@ -331,7 +362,7 @@ export function buildAcademicSummary(courses: MyCourse[], semesters: Semester[],
 export function academicSummaryMarkdown(summary: AcademicSummary): string {
   const lines: string[] = [];
   if (summary.cgpa !== undefined) {
-    lines.push(`# CGPA ${summary.cgpa.toFixed(2)}`);
+    lines.push(`# ${summary.separateGpas.length ? "Main Degree CGPA" : "CGPA"} ${summary.cgpa.toFixed(2)}`);
     lines.push("");
     if (summary.excludedSemesters > 0) {
       lines.push(
@@ -344,12 +375,30 @@ export function academicSummaryMarkdown(summary: AcademicSummary): string {
     lines.push("");
   }
 
+  if (summary.separateGpas.length) {
+    lines.push("## Excluded from Main Degree CGPA", "");
+    for (const { label, credits, gpa } of summary.separateGpas) {
+      lines.push(`- ${label}: GPA ${gpa.toFixed(2)} (${creditsText(credits)})`);
+    }
+    lines.push("");
+  }
+
   if (summary.semesterRows.length > 0) {
     lines.push("## Semester Progression");
     lines.push("");
-    lines.push("| Semester | SGPA | GPA Credits | Courses |");
+    lines.push(
+      summary.separateGpas.length
+        ? "| Semester | Main SGPA | All Courses | Main Credits |"
+        : "| Semester | SGPA | GPA Credits | Courses |",
+    );
     lines.push("| --- | ---: | ---: | ---: |");
     for (const r of summary.semesterRows) {
+      if (summary.separateGpas.length) {
+        lines.push(
+          `| ${r.title} | ${r.main.gpa?.toFixed(2) ?? "–"} | ${r.sgpa?.toFixed(2) ?? "–"} | ${r.main.credits} |`,
+        );
+        continue;
+      }
       lines.push(
         `| ${r.title} | ${r.sgpa !== undefined ? r.sgpa.toFixed(2) : "–"} | ${r.gradedCredits} | ${r.courses} |`,
       );
@@ -376,7 +425,12 @@ export function academicSummaryMarkdown(summary: AcademicSummary): string {
 export function academicSummaryText(summary: AcademicSummary): string {
   const lines: string[] = [];
   if (summary.cgpa !== undefined) {
-    lines.push(`CGPA: ${summary.cgpa.toFixed(2)} (${creditsText(summary.gradedCredits)})`);
+    lines.push(
+      `${summary.separateGpas.length ? "Main Degree CGPA" : "CGPA"}: ${summary.cgpa.toFixed(2)} (${creditsText(summary.gradedCredits)})`,
+    );
+  }
+  for (const { label, credits, gpa } of summary.separateGpas) {
+    lines.push(`${label}: GPA ${gpa.toFixed(2)} (${creditsText(credits)})`);
   }
   if (summary.excludedSemesters) {
     lines.push(`Semesters excluded because grades are unavailable: ${summary.excludedSemesters}`);
@@ -386,7 +440,14 @@ export function academicSummaryText(summary: AcademicSummary): string {
     `Credits in progress: ${summary.inProgressCredits}`,
   );
   for (const r of summary.semesterRows) {
-    lines.push(`${r.title}: SGPA ${r.sgpa !== undefined ? r.sgpa.toFixed(2) : "–"} (${creditsText(r.gradedCredits)})`);
+    const all = `${r.sgpa?.toFixed(2) ?? "–"} (${creditsText(r.gradedCredits)})`;
+    if (r.main.credits < r.gradedCredits) {
+      lines.push(
+        `${r.title}: Main degree SGPA ${r.main.gpa?.toFixed(2) ?? "–"} (${creditsText(r.main.credits)}) · All courses ${all}`,
+      );
+    } else {
+      lines.push(`${r.title}: SGPA ${all}`);
+    }
   }
   return lines.join("\n");
 }

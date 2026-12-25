@@ -54,6 +54,7 @@ const {
   buildAcademicSummary,
   buildSemesters,
   academicSummaryText,
+  academicSummaryMarkdown,
 } = academics();
 
 test("IITH spring calendar has 12 teaching weekdays per segment and supports both names", () => {
@@ -179,5 +180,101 @@ test("a course-list outage still allows missing grades to refresh and preserves 
       throw error;
     };
     await assert.rejects(loadCoursesAndGrades("cached"), error);
+  }
+});
+
+test("mixed semesters keep all-course SGPA and split out main degree grades without exposing blocked results", () => {
+  const now = Date.parse("2026-12-20");
+  const fifth = "JUL-NOV 2025",
+    sixth = "JAN-JUN 2026",
+    seventh = "JUL-NOV 2026";
+  const courses = [];
+  const grades = new Map();
+  function term(period_name, visible, entries) {
+    const results = entries.map(([elective_type, credits, letter_grade], i) => {
+      const course_code = "TEST" + i;
+      courses.push({ period_name, course_code, elective_type, credits, course_name: "Minor Project" });
+      return { course_code, letter_grade };
+    });
+    grades.set(period_name, { can_view_grades: visible, grades: results, pending: visible ? [] : [{}] });
+  }
+  term(fifth, true, [
+    ["Core", 3, "A"],
+    ["Free Elective", 3, "B"],
+    ["Minor", 3, "C"],
+  ]);
+  term(sixth, true, [
+    ["Double Degree Core", 3, "B"],
+    ["Double Major Elective", 2, "A"],
+    ["Minor", 1, "F"],
+    ["Honours", 1, "S"],
+  ]);
+  term(seventh, false, [
+    ["Core", 3, "F"],
+    ["Minor", 3, "A"],
+  ]);
+  const semesters = buildSemesters(courses, grades, now);
+  const summary = buildAcademicSummary(courses, semesters, now);
+  const row = (period) => summary.semesterRows.find((r) => r.period === period);
+  assert.equal(row(fifth).sgpa, 8);
+  assert.equal(row(fifth).main.gpa, 9);
+  assert.equal(row(sixth).sgpa, 7.33);
+  assert.equal(row(sixth).main.gpa, 8);
+  assert.equal(row(seventh), undefined);
+  assert.equal(summary.excludedSemesters, 1);
+  assert.equal(summary.cgpa, 8.67);
+  assert.equal(summary.gradedCredits, 9);
+  assert.equal(summary.totalCompletedCredits, 15);
+  assert.deepEqual(
+    summary.separateGpas.find((g) => g.label === "Minor"),
+    { label: "Minor", credits: 4, gpa: 4.5 },
+  );
+  assert.equal(summary.separateGpas.length, 2);
+  for (const output of [academicSummaryMarkdown(summary), academicSummaryText(summary)]) {
+    assert.match(output, /Main Degree CGPA:? 8.67/);
+    assert.match(output, /Minor: GPA 4.50/);
+    assert.match(output, /Double Major Elective: GPA 10.00/);
+    assert.match(output, /8[.]00.*7[.]33/);
+  }
+});
+
+test("both double major labels leave the main SGPA unchanged across different credit loads", () => {
+  // Synthetic example: two three-credit courses outside the main degree.
+  for (const [coreCount, all, main] of [
+    [6, 8.68, 9.05],
+    [5, 8.64, 9.06],
+  ]) {
+    const period = "JAN-JUN 2024";
+    const entries = [
+      ...Array.from({ length: coreCount }, () => ["Core", 3, "A-"]),
+      ["Free Elective", 1, "A"],
+      ["Double major Core", 3, "B"],
+      ["Double Major elective", 3, "B-"],
+    ];
+    const courses = entries.map(([elective_type, credits], i) => ({
+      period_name: period,
+      course_code: "TEST" + i,
+      elective_type,
+      credits,
+    }));
+    const grades = courses.map(({ course_code }, i) => ({ course_code, letter_grade: entries[i][2] }));
+    const semesters = buildSemesters(courses, new Map([[period, { can_view_grades: true, grades }]]));
+    const summary = buildAcademicSummary(courses, semesters);
+    const row = summary.semesterRows[0];
+    assert.deepEqual(
+      summary.separateGpas.map((g) => g.label),
+      ["Double Major Core", "Double Major Elective"],
+    );
+    assert.equal(row.gradedCredits, coreCount * 3 + 7);
+    assert.equal(row.sgpa, all);
+    assert.equal(row.main.gpa, main);
+    assert.equal(summary.cgpa, main);
+    assert.equal(summary.gradedCredits, coreCount * 3 + 1);
+    for (const render of [academicSummaryMarkdown, academicSummaryText]) {
+      const line = render(summary)
+        .split("\n")
+        .find((line) => line.includes("2024"));
+      assert.ok(line.includes(String(main)) && line.indexOf(String(main)) < line.indexOf(String(all)));
+    }
   }
 });

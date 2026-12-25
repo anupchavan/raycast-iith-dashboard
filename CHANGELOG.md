@@ -1,5 +1,10 @@
 # Dashboard Changelog
 
+## [1.1.5 — Main degree GPA] - 2026-12-25
+
+- Courses & Grades now shows your main degree SGPA first and the average across all courses alongside it for mixed semesters.
+- Academic Summary separates double major, minor, honors and additional course grades from your main degree CGPA. You can see the GPA and credits for each excluded course type in the summary and its copied text.
+
 ## [1.1.4 — Course replacement] - 2026-12-25
 
 - Add Course now names the conflicting course even when its drop is already pending and Pulse still marks the slot as occupied.
