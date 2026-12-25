@@ -359,7 +359,7 @@ export function buildAcademicSummary(courses: MyCourse[], semesters: Semester[],
 }
 
 /** Markdown table summary for the Academic Summary detail view. */
-export function academicSummaryMarkdown(summary: AcademicSummary): string {
+export function academicSummaryMarkdown(summary: AcademicSummary, creditTable?: string, compact = false): string {
   const lines: string[] = [];
   if (summary.cgpa !== undefined) {
     lines.push(`# ${summary.separateGpas.length ? "Main Degree CGPA" : "CGPA"} ${summary.cgpa.toFixed(2)}`);
@@ -383,7 +383,17 @@ export function academicSummaryMarkdown(summary: AcademicSummary): string {
     lines.push("");
   }
 
-  if (summary.semesterRows.length > 0) {
+  if (compact && summary.semesterRows.length) {
+    lines.push(
+      "## Semester Progression",
+      "",
+      ...summary.semesterRows.map(
+        (r) =>
+          `- ${r.title} · SGPA ${r.sgpa?.toFixed(2) ?? "–"}${r.main.credits < r.gradedCredits ? " · Main " + (r.main.gpa?.toFixed(2) ?? "–") : ""}`,
+      ),
+      "",
+    );
+  } else if (summary.semesterRows.length > 0) {
     lines.push("## Semester Progression");
     lines.push("");
     lines.push(
@@ -406,18 +416,19 @@ export function academicSummaryMarkdown(summary: AcademicSummary): string {
     lines.push("");
   }
 
-  if (summary.creditByFamily.length > 0) {
+  if (creditTable) lines.push(creditTable, "");
+  else if (summary.creditByFamily.length > 0) {
     lines.push("## Credits by Category");
     lines.push("");
-    lines.push("| Category | Completed | In Progress | Courses |");
-    lines.push("| --- | ---: | ---: | ---: |");
+    lines.push("| Category | Earned | Registered |");
+    lines.push("| --- | ---: | ---: |");
     for (const f of summary.creditByFamily) {
-      lines.push(`| ${shortType(f.family)} | ${f.completedCredits} | ${f.inProgressCredits} | ${f.courseCount} |`);
+      lines.push(`| ${shortType(f.family)} | ${f.completedCredits} | ${f.inProgressCredits} |`);
     }
     lines.push("");
   }
 
-  lines.push("_Calculated from Disha letter grades and course credits using IIT Hyderabad's 10-point scale._");
+  lines.push("_Calculated from Disha grades on IIT Hyderabad's 10-point scale._");
   return lines.join("\n");
 }
 

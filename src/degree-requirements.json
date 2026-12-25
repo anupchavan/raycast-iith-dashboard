@@ -1,0 +1,19 @@
+{
+  "schemes": [
+    {
+      "prefix": "CS23BTECH",
+      "total": 128,
+      "targets": {
+        "dept": 30,
+        "free": 13,
+        "sciences": 14,
+        "engineering": 15,
+        "core": 42,
+        "arts": 12
+      },
+      "adjustments": {
+        "EE1202": { "bucket": "engineering" }
+      }
+    }
+  ]
+}

@@ -1,3 +1,4 @@
+import { DegreeAction, Impact } from "./DegreeProgress";
 import {
   Action,
   ActionPanel,
@@ -214,16 +215,16 @@ export function AddCourse({
   const sections = [
     { title: "Fits Your Timetable", items: fits, kind: "fits" as const },
     { title: "Schedule Conflict", items: conflicting, kind: "conflict" as const },
-    { title: "Taken Before", items: takenAgain, kind: "again" as const },
+    { title: "Available to Retake", items: takenAgain, kind: "again" as const },
     { title: "Registration Closed", items: closed, kind: "closed" as const },
-    { title: "Slot Already Taken", items: revealHidden ? slotTaken : [], kind: "ineligible" as const },
+    { title: "Slot Occupied", items: revealHidden ? slotTaken : [], kind: "ineligible" as const },
     { title: "Not Eligible", items: revealHidden ? ineligible : [], kind: "ineligible" as const },
-    { title: "Already Taken", items: revealHidden ? taken : [], kind: "taken" as const },
+    { title: "Previously Taken", items: revealHidden ? taken : [], kind: "taken" as const },
   ];
   const toggleIneligibleAction =
     hiddenCount > 0 && !searching ? (
       <Action
-        title={showIneligible ? "Hide Not Eligible Courses" : `Show Not Eligible Courses (${hiddenCount})`}
+        title={showIneligible ? "Hide Ineligible Courses" : `Show Ineligible Courses (${hiddenCount})`}
         icon={showIneligible ? Icon.EyeDisabled : Icon.Eye}
         shortcut={{
           macOS: { modifiers: ["cmd", "shift"], key: "e" },
@@ -275,7 +276,7 @@ export function AddCourse({
         <List.EmptyView
           icon={Icon.EyeDisabled}
           title="No Eligible Courses"
-          description={`${hiddenCount} ${hiddenCount === 1 ? "course is" : "courses are"} hidden because you can't take them this semester.`}
+          description={`${hiddenCount} ineligible ${hiddenCount === 1 ? "course" : "courses"} hidden.`}
           actions={
             <ActionPanel>
               {toggleIneligibleAction}
@@ -291,7 +292,7 @@ export function AddCourse({
           title="No Courses Available"
           description={
             department !== ALL
-              ? `No unqueued ${department} courses are on offer.`
+              ? `No other ${department} courses are available.`
               : "Disha has no other courses on offer for this semester."
           }
           actions={
@@ -370,11 +371,7 @@ export function AddCourse({
                       {addable && (
                         <Action.Push
                           title={
-                            replace
-                              ? "Add Course Despite Conflict"
-                              : s.kind === "again"
-                                ? "Add Again Anyway"
-                                : "Add Course"
+                            replace ? "Add Course Despite Conflict" : s.kind === "again" ? "Add Again" : "Add Course"
                           }
                           icon={replace || s.kind === "again" ? Icon.Warning : Icon.PlusCircle}
                           target={
@@ -527,12 +524,17 @@ function AddCourseForm(props: {
   const busy = useRef(false);
 
   const { data, error, isLoading, revalidate } = useCachedPromise(loadBaskets, [roll, period], {
-    onError: (e) => showError("Unable to load baskets", e),
+    onError: (e) => showError("Unable to load course types", e),
   });
   // A course retaken as a backlog only goes in Backlog; nothing else can use Backlog.
   const baskets = (data ?? []).filter((b) => (o.requires_backlog ? b.id === "Backlog" : b.id !== "Backlog"));
 
-  const { handleSubmit, itemProps, setValidationError } = useForm<Values>({
+  const {
+    handleSubmit,
+    itemProps,
+    setValidationError,
+    values: selection,
+  } = useForm<Values>({
     validation: {
       basket: FormValidation.Required,
       credits: (value) => {
@@ -623,7 +625,7 @@ function AddCourseForm(props: {
           `Type: ${basketLabel}`,
           ...(o.credits_variable ? [`Credits: ${values.credits}`] : []),
           ...(conflicts.length > 0 ? [`Schedule conflict with ${conflictsText(conflicts)}.`] : []),
-          "You'll still need to submit Pending Changes to complete registration.",
+          "Submit Pending Changes to register.",
         ];
         const confirmed = await confirmAlert({
           title: `Add ${o.course_code} to Pending Changes?`,
@@ -667,13 +669,14 @@ function AddCourseForm(props: {
             icon={replacement ? Icon.Switch : Icon.PlusCircle}
             onSubmit={handleSubmit}
           />
+          <DegreeAction roll={roll} period={period} />
           {error && <Action title="Reload Types" icon={Icon.ArrowClockwise} onAction={revalidate} />}
         </ActionPanel>
       }
     >
-      <Form.Description title="Course" text={`${o.course_code} · ${o.course_name}`} />
+      <Form.Description title="Course" text={`${o.course_name} (${o.course_code})`} />
       {replacement ? (
-        <Form.Description title="Pending Changes" text={changes.join("\n")} />
+        <Form.Description title="Proposed Changes" text={changes.join("\n")} />
       ) : (
         conflicts.length > 0 && (
           <Form.Description title="Schedule Conflict" text={`Overlaps with ${conflictsText(conflicts)}.`} />
@@ -696,6 +699,18 @@ function AddCourseForm(props: {
           {...itemProps.credits}
         />
       )}
+      <Impact
+        roll={roll}
+        period={period}
+        candidate={{
+          action: "add",
+          course_code: o.course_code,
+          offering_id: o.offering_id,
+          basket_id: selection.basket || baskets[0]?.id,
+          credits: o.credits_variable ? Number(selection.credits) : o.credits,
+        }}
+        remove={replacement ? conflicts.flatMap((c) => (c.withOfferingId ? [c.withOfferingId] : [])) : []}
+      />
       {o.course_name_variable && (
         <Form.TextField title="Title" placeholder="Title of your project or thesis" {...itemProps.title} />
       )}

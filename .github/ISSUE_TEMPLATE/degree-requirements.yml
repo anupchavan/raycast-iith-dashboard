@@ -1,0 +1,50 @@
+name: Add or correct degree requirements
+description: Propose a curriculum for one department, program and admission year.
+title: "[Curriculum] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Use the batch prefix only. Leave out names, full email addresses, roll numbers, grades and student records.
+        Department reviewers check proposals before they can ship in a Dashboard update.
+  - type: input
+    id: batch
+    attributes:
+      label: Batch email prefix
+      placeholder: CS23BTECH
+    validations:
+      required: true
+  - type: input
+    id: program
+    attributes:
+      label: Department, program and admission year
+      placeholder: Computer Science and Engineering, BTech, 2023
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Curriculum reference
+      description: Give a public link and page number, or the exact department document title, revision and section.
+    validations:
+      required: true
+  - type: textarea
+    id: targets
+    attributes:
+      label: Credit requirements
+      description: Paste Copy Requirements as JSON from Degree Progress, or fill in each line below. Use zero for a category with no minimum.
+      placeholder: |
+        Degree total
+        Departmental electives
+        Free electives
+        Basic sciences
+        Basic engineering
+        Departmental core
+        Liberal arts, creative arts and life skills
+    validations:
+      required: true
+  - type: textarea
+    id: exceptions
+    attributes:
+      label: Exceptions and special rules
+      description: List course codes, their official credit values and categories, with references. Mention any additional categories or rules this template cannot express.

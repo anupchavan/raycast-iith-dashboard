@@ -64,3 +64,20 @@ Use fictional data in bug reports. Remove student IDs, grades, login codes, toke
 4. Review the draft under **Releases** and publish it. Use only the version number as the title.
 
 The workflow prepares a public GitHub source release. Publishing to the private IITH Raycast Store is a separate step.
+
+## Degree requirements
+
+In **Courses & Grades → Degree Progress**, choose **Edit Requirements** to change your own targets. Students without a matching batch start with a blank form. Enter zero for unused categories. Personal changes are cached per account on this device and can be cleared by logout or cache eviction. They never change Pulse.
+
+**Register for Courses → Show Degree Progress** includes pending changes. The semester column shows registered credits still awaiting completion. If several semesters contribute, the column reads **Registered**. Each category has its own minimum. Surplus credits contribute to the degree total but cannot fill another category.
+
+### Propose requirements for a batch
+
+1. Choose **Copy Requirements as JSON** in Degree Progress. The copy contains the credit targets only.
+2. [Open a curriculum proposal](https://github.com/anupchavan/raycast-iith-dashboard/issues/new?template=degree-requirements.yml). Include your batch prefix, an official curriculum reference and any exceptions. Keep individual records private.
+3. A contributor adds one entry to [degree-requirements.json](src/degree-requirements.json) and opens a pull request using the [curriculum checklist](.github/PULL_REQUEST_TEMPLATE/curriculum.md) from their branch. Run `node --test tests/curriculum.test.cjs` before submitting.
+4. The department reviewer checks the source, totals, exceptions and admission year and records approval on the PR. The maintainer merges approved changes and publishes a new extension version. Dashboard reads only the bundled registry.
+
+Use the uppercase email prefix through the program name, without a student number. The six target keys are `dept` (departmental electives), `free`, `sciences`, `engineering`, `core` and `arts` (liberal arts, creative arts and life skills). The overall total can differ from the sum of the minima. Set `adjustments` to `{}` unless a course needs a category or credit correction. For example, `"XY1000": {"bucket":"core","credits":4}` changes the planner only. Flag unsupported curriculum rules in the issue before adding a scheme.
+
+The CS23BTECH preset treats Digital Circuits (EE1202) as Basic Engineering. This is a planning assumption pending departmental verification. Choose **Use Disha Values** on the adjustment to use Free Electives instead.

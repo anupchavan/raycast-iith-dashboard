@@ -1,5 +1,13 @@
 # Dashboard Changelog
 
+## [1.2.0 — Degree Progress] - 2026-12-25
+
+- Open **Courses & Grades → Degree Progress** to see earned credits, registered credits and what remains in each category.
+- Preview how a course or a replacement changes your remaining credits before you submit registration.
+- CS23 BTech targets load automatically. Other batches can enter their own targets and [propose shared requirements](https://github.com/anupchavan/raycast-iith-dashboard/issues/new?template=degree-requirements.yml).
+
+The CS23 preset counts EE1202 as Basic Engineering pending departmental confirmation. Choose **Use Disha Values** to undo that adjustment. Degree Progress checks credit targets only.
+
 ## [1.1.5 — Main degree GPA] - 2026-12-25
 
 - Courses & Grades now shows your main degree SGPA first and the average across all courses alongside it for mixed semesters.

@@ -36,6 +36,7 @@ function academics() {
     return {
       ...require("../src/lib/api.ts"),
       ...require("../src/lib/grades.ts"),
+      ...require("../src/lib/degree.ts"),
       ...require("../src/lib/academic-calendar.ts"),
       ...require("../src/lib/ics.ts"),
     };
@@ -46,6 +47,11 @@ function academics() {
   }
 }
 const {
+  degreeCredits,
+  outlook,
+  progress,
+  preview,
+  schemeFor,
   AuthError,
   DishaError,
   loadCoursesAndGrades,
@@ -277,4 +283,126 @@ test("both double major labels leave the main SGPA unchanged across different cr
       assert.ok(line.includes(String(main)) && line.indexOf(String(main)) < line.indexOf(String(all)));
     }
   }
+});
+
+test("degree minimum and independent buckets, classification adjustments, drafts and replacements", () => {
+  const plan = schemeFor("cs23btech00000@iith.ac.in");
+  const period = "JAN-JUN 2027",
+    past = "JAN-JUN 2025",
+    now = Date.parse("2026-12-20");
+  const courses = [
+    ["Basic Sciences", 14],
+    ["Basic Engineering Skills", 12],
+    ["Departmental Core Theory", 44],
+    ["Departmental Elective", 24],
+    ["Free Elective", 6],
+    ["Creative Arts", 14],
+    ["Free Elective", 3],
+  ].map(([elective_type, credits], i) => ({
+    period_name: past,
+    course_code: i === 6 ? "EE1202" : "TEST" + i,
+    credits,
+    elective_type,
+  }));
+  const semesters = buildSemesters(
+    courses,
+    new Map([
+      [
+        past,
+        { can_view_grades: true, grades: courses.map((c) => ({ course_code: c.course_code, letter_grade: "A" })) },
+      ],
+    ]),
+    now,
+  );
+  const source = { courses, semesters, period };
+  const base = progress(plan, source, now);
+  assert.deepEqual([base.earned, base.needed, base.left], [117, 13, 13]);
+  assert.deepEqual(
+    base.rows.map((r) => r.left),
+    [6, 7, 0, 0, 0, 0],
+  );
+  assert.deepEqual(
+    progress({ ...plan, adjustments: {} }, source, now).rows.map((r) => r.left),
+    [6, 4, 0, 3, 0, 0],
+  );
+  const add = { action: "add", course_code: "TEST8", offering_id: "add", basket_id: "Free Elective", credits: 3 };
+  const draft = { ...source, pending: [add] };
+  const change = preview(
+    plan,
+    draft,
+    { ...add, course_code: "TEST9", offering_id: "new", basket_id: "Departmental Elective" },
+    ["add"],
+  );
+  assert.match(change[0].text, /3 cr left/);
+  assert.equal(change[1].text, "7 cr in Free Electives");
+  assert.equal(draft.pending.length, 1);
+  courses.push(
+    { course_code: "REG", offering_id: "reg", period_name: period, elective_type: "Free Elective", credits: 8 },
+    { course_code: "DE", period_name: period, elective_type: "Departmental Elective", credits: 6 },
+  );
+  const projected = progress(plan, source, now);
+  assert.equal(projected.left, 0);
+  assert.equal(projected.term, "Jan–Jun 2027");
+  const multi = progress(
+    plan,
+    {
+      ...source,
+      courses: [...courses, { period_name: "JUL-NOV 2027", course_code: "OTHER", credits: 1, elective_type: "Core" }],
+    },
+    now,
+  );
+  assert.equal(multi.term, "Registered");
+  const extra = preview({ ...plan, adjustments: {} }, source, { ...add, basket_id: "Liberal Arts Elective" }, []);
+  assert.match(extra[0].text, /5 cr above target/);
+  assert.deepEqual(extra.at(-1), { title: "Still Needed", text: "3 cr in Basic Engineering" });
+  assert.ok(extra.every((r) => !r.text.includes("0 → 0")));
+
+  const partial = preview(
+    { ...plan, adjustments: {} },
+    source,
+    { ...add, basket_id: "Basic Engineering Skills", credits: 2 },
+    [],
+  );
+  assert.match(partial[0].text, /1 cr left/);
+  assert.doesNotMatch(partial[0].text, /3 cr each/);
+  assert.equal(outlook(projected), "0 cr left after Jan–Jun 2027");
+  assert.match(outlook(progress({ ...plan, adjustments: {} }, source, now)), /^3 cr left after Jan–Jun 2027/);
+  assert.equal(outlook(base), "13 cr left");
+  assert.equal(outlook(multi), "0 cr left with registered courses");
+  assert.equal(outlook(progress(plan, draft, now)), "0 cr left with pending changes");
+  assert.equal(outlook(progress({ ...plan, total: 140 }, source, now)), "9 cr left after Jan–Jun 2027");
+  const table = degreeCredits(projected);
+  assert.match(table, /Category [|] Earned [|] Jan–Jun 2027 [|] Target/);
+  assert.match(table, /Basic Engineering [|] 15 [|] 0 [|] 15/);
+  assert.match(table, /Free Electives [|] 6 [|] 8 [|] 13/);
+  assert.match(table, /EE1202/);
+  assert.ok(!degreeCredits(projected, true).includes("|"));
+  assert.equal(progress(plan, { ...draft, pending: [add, { action: "drop", offering_id: "reg" }] }, now).left, 4);
+  assert.equal(progress({ ...plan, total: 140 }, source, now).left, 9);
+});
+test("unconfirmed, failed, duplicate and outside-degree credits never inflate earned totals", () => {
+  const period_name = "JAN-JUN 2024";
+  const courses = ["Core", "Core", "Core", "Minor", "Unknown", "Core"].map((elective_type, i) => ({
+    elective_type,
+    period_name,
+    credits: 3,
+    course_code: "T" + i,
+  }));
+  const grades = ["S", "F", "I", "A", "A"].map((letter_grade, i) => ({ course_code: "T" + i, letter_grade }));
+  const semesters = buildSemesters(courses, new Map([[period_name, { can_view_grades: true, grades }]]));
+  const out = progress(schemeFor("cs23btech00000@iith.ac.in"), { courses: [...courses, courses[0]], semesters });
+  assert.equal(out.earned, 3);
+  assert.equal(out.planned, 0);
+  assert.equal(out.review.length, 3);
+});
+
+test("curriculum defaults match the institute email batch only", () => {
+  assert.equal(schemeFor("CS23BTECH00000@IITH.AC.IN").total, 128);
+  for (const email of [
+    "cs24btech00000@iith.ac.in",
+    "ee23btech00000@iith.ac.in",
+    "cs23btech00000@example.org",
+    "cs23@iith.ac.in",
+  ])
+    assert.equal(schemeFor(email), undefined);
 });

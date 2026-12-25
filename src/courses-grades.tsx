@@ -1,3 +1,4 @@
+import { DegreeAction, DegreeRow, useCreditTable } from "./components/DegreeProgress";
 import {
   Action,
   ActionPanel,
@@ -65,7 +66,7 @@ function semesterSubtitle(s: Semester): string | undefined {
 
 function gradeAccessory(letter: string): List.Item.Accessory {
   const pts = gradePoint(letter);
-  const tooltip = pts === undefined ? "Carries no grade points" : `${pts} grade points`;
+  const tooltip = pts === undefined ? "Not counted in GPA" : `${pts} grade points`;
   return { text: { value: letter, color: Color.PrimaryText }, tooltip };
 }
 
@@ -118,6 +119,7 @@ function CoursesAndGrades() {
 
   const courses = data?.courses ?? [];
   const allSemesters = data?.semesters ?? [];
+  const creditTable = useCreditTable(roll, data);
   const summary = buildAcademicSummary(courses, allSemesters);
 
   const typeNames = [
@@ -215,59 +217,63 @@ function CoursesAndGrades() {
         />
       )}
 
-      {showOverall && (
+      {data && !filterSemester && !filterType && courses.length > 0 && (
         <List.Section title="Overall">
-          <List.Item
-            title={summary.separateGpas.length ? "Main Degree CGPA" : "CGPA"}
-            subtitle={showsDetail ? undefined : `${plural(summary.semesterRows.length, "semester")}`}
-            keywords={["cgpa", "gpa", "sgpa", "summary", "credits", "overall"]}
-            accessories={
-              showsDetail
-                ? undefined
-                : [
-                    ...(summary.excludedSemesters
-                      ? [
-                          {
-                            icon: Icon.Warning,
-                            text: `Excludes ${plural(summary.excludedSemesters, "semester")}`,
-                          },
-                        ]
-                      : []),
-                    { text: { value: summary.cgpa!.toFixed(2), color: Color.PrimaryText }, tooltip: "CGPA" },
-                    {
-                      text: creditsShort(
-                        summary.separateGpas.length ? summary.gradedCredits : summary.totalCompletedCredits,
-                      ),
-                      tooltip: `${creditsText(summary.totalCompletedCredits)} completed · ${creditsText(summary.gradedCredits)} toward CGPA`,
-                    },
-                  ]
-            }
-            detail={
-              <List.Item.Detail
-                markdown={academicSummaryMarkdown(summary)}
-                metadata={<SummaryMetadata summary={summary} variant="list" />}
-              />
-            }
-            actions={
-              <ActionPanel title={`CGPA ${summary.cgpa!.toFixed(2)}`}>
-                <Action.Push
-                  title="Show Academic Summary"
-                  icon={Icon.BarChart}
-                  target={<AcademicSummaryScreen summary={summary} />}
+          {showOverall && (
+            <List.Item
+              title={summary.separateGpas.length ? "Main Degree CGPA" : "CGPA"}
+              subtitle={showsDetail ? undefined : `${plural(summary.semesterRows.length, "semester")}`}
+              keywords={["cgpa", "gpa", "sgpa", "summary", "credits", "overall"]}
+              accessories={
+                showsDetail
+                  ? undefined
+                  : [
+                      ...(summary.excludedSemesters
+                        ? [
+                            {
+                              icon: Icon.Warning,
+                              text: `Excludes ${plural(summary.excludedSemesters, "semester")}`,
+                            },
+                          ]
+                        : []),
+                      { text: { value: summary.cgpa!.toFixed(2), color: Color.PrimaryText }, tooltip: "CGPA" },
+                      {
+                        text: creditsShort(
+                          summary.separateGpas.length ? summary.gradedCredits : summary.totalCompletedCredits,
+                        ),
+                        tooltip: `${creditsText(summary.totalCompletedCredits)} completed · ${creditsText(summary.gradedCredits)} toward CGPA`,
+                      },
+                    ]
+              }
+              detail={
+                <List.Item.Detail
+                  markdown={academicSummaryMarkdown(summary, creditTable?.compact, true)}
+                  metadata={<SummaryMetadata summary={summary} variant="list" />}
                 />
-                <Action.CopyToClipboard title="Copy CGPA" content={summary.cgpa!.toFixed(2)} />
-                <ActionPanel.Section title="Copy">
-                  <Action.CopyToClipboard
-                    title="Copy Academic Summary"
-                    content={academicSummaryText(summary)}
-                    shortcut={Keyboard.Shortcut.Common.Copy}
+              }
+              actions={
+                <ActionPanel title={`CGPA ${summary.cgpa!.toFixed(2)}`}>
+                  <Action.Push
+                    title="Show Academic Summary"
+                    icon={Icon.BarChart}
+                    target={<AcademicSummaryScreen summary={summary} creditTable={creditTable?.full} />}
                   />
-                </ActionPanel.Section>
-                <ActionPanel.Section title="View">{toggleDetailAction}</ActionPanel.Section>
-                <CommonActions url={web.grades} onRefresh={revalidate} />
-              </ActionPanel>
-            }
-          />
+                  <Action.CopyToClipboard title="Copy CGPA" content={summary.cgpa!.toFixed(2)} />
+                  <DegreeAction roll={roll} source={data} />
+                  <ActionPanel.Section title="Copy">
+                    <Action.CopyToClipboard
+                      title="Copy Academic Summary"
+                      content={academicSummaryText(summary)}
+                      shortcut={Keyboard.Shortcut.Common.Copy}
+                    />
+                  </ActionPanel.Section>
+                  <ActionPanel.Section title="View">{toggleDetailAction}</ActionPanel.Section>
+                  <CommonActions url={web.grades} onRefresh={revalidate} />
+                </ActionPanel>
+              }
+            />
+          )}
+          <DegreeRow roll={roll} source={data} detail={showsDetail} />
         </List.Section>
       )}
 
@@ -349,7 +355,7 @@ function CoursesAndGrades() {
                 subtitle={showsDetail ? undefined : "Refresh to try again"}
                 detail={
                   <List.Item.Detail
-                    markdown={`### Unable to Load Grades\n\nGrades for **${periodTitle(s.period)}** couldn't be fetched from Disha right now.\n\nUse **Refresh** to try again.`}
+                    markdown={`Grades for **${periodTitle(s.period)}** are unavailable. Refresh or open Disha.`}
                   />
                 }
                 actions={
@@ -373,10 +379,10 @@ function CoursesAndGrades() {
                   tooltip: "Grades hidden until feedback is submitted",
                 }}
                 title="Grades Hidden"
-                subtitle={showsDetail ? undefined : `${plural(s.feedbackBlocking, "feedback form")} to fill first`}
+                subtitle={showsDetail ? undefined : `${plural(s.feedbackBlocking, "feedback form")} pending`}
                 detail={
                   <List.Item.Detail
-                    markdown={`### Grades Hidden\n\nDisha hides **${periodTitle(s.period)}** grades until you submit ${plural(s.feedbackBlocking, "pending mandatory feedback form")}.\n\nPress **Fill Course Feedback** to open them directly.`}
+                    markdown={`Submit ${plural(s.feedbackBlocking, "feedback form")} to view your **${periodTitle(s.period)}** grades.`}
                   />
                 }
                 actions={
@@ -478,6 +484,7 @@ function CoursesAndGrades() {
                       />
                       <FacultyActions people={people} />
                       <ActionPanel.Section title="View">{toggleDetailAction}</ActionPanel.Section>
+                      <DegreeAction roll={roll} source={data} />
                       <CommonActions url={letter ? web.grades : web.courses} onRefresh={revalidate} />
                     </ActionPanel>
                   }
@@ -518,11 +525,11 @@ function SummaryMetadata({ summary, variant }: { summary: AcademicSummary; varia
   );
 }
 
-function AcademicSummaryScreen({ summary }: { summary: AcademicSummary }) {
+function AcademicSummaryScreen({ summary, creditTable }: { summary: AcademicSummary; creditTable?: string }) {
   return (
     <Detail
       navigationTitle="Academic Summary"
-      markdown={academicSummaryMarkdown(summary)}
+      markdown={academicSummaryMarkdown(summary, creditTable)}
       metadata={<SummaryMetadata summary={summary} variant="detail" />}
       actions={
         <ActionPanel title="Academic Summary">

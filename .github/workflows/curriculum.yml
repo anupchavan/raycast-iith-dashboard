@@ -1,0 +1,20 @@
+name: Check degree requirements
+on:
+  pull_request:
+    paths:
+      - src/degree-requirements.json
+      - tests/curriculum.test.cjs
+      - .github/workflows/curriculum.yml
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --test tests/curriculum.test.cjs

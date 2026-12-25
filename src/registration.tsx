@@ -1,3 +1,4 @@
+import { DegreeAction } from "./components/DegreeProgress";
 import { Action, ActionPanel, Alert, Color, Icon, Keyboard, List, Toast, confirmAlert, showToast } from "@raycast/api";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useCachedState } from "@raycast/utils";
@@ -81,7 +82,7 @@ async function load(roll: string, chosen: string) {
   if (!name) {
     if (openError) throw openError;
     if (currentError) throw currentError;
-    throw new Error("Disha has no registration period right now.");
+    throw new Error("No registration period is open in Disha.");
   }
   const entry = open.find((o) => o.period_name?.trim() === name);
   const windows =
@@ -218,7 +219,7 @@ function Registration() {
     if (!c.offering_id) return;
     const confirmed = await confirmAlert({
       title: `Drop ${c.course_code}?`,
-      message: `${courseName(c.course_name)} will be added to Pending Changes. You'll still need to submit your changes for Disha to drop it.`,
+      message: `${courseName(c.course_name)} stays on your timetable until you submit Pending Changes.`,
       icon: { source: Icon.MinusCircle, tintColor: Color.Red },
       primaryAction: { title: "Queue Drop", style: Alert.ActionStyle.Destructive },
     });
@@ -239,7 +240,7 @@ function Registration() {
         return;
       }
       toast.style = Toast.Style.Success;
-      toast.title = `Queued Drop of ${c.course_code}`;
+      toast.title = `Pending drop for ${c.course_code}`;
       toast.message = "Submit Pending Changes to confirm";
     } catch (e) {
       await toast.hide();
@@ -304,7 +305,7 @@ function Registration() {
       const latest = await api(roll).draft(period);
       if (latest.period_name?.trim() !== period || !sameItems(queued, latest.pending ?? [])) {
         toast.style = Toast.Style.Failure;
-        toast.title = "Registration draft changed";
+        toast.title = "Pending changes updated elsewhere";
         toast.message = "Review the updated list before submitting.";
         await revalidate();
         return;
@@ -375,6 +376,7 @@ function Registration() {
         target={<DeadlinesView period={period} windows={windows} />}
       />
     ) : null;
+  const degreeAction = <DegreeAction roll={roll} period={period} />;
   const historyAction = (
     <Action.Push
       title="View Registration History"
@@ -389,6 +391,7 @@ function Registration() {
       {browseAction(Keyboard.Shortcut.Common.New)}
       {submitAction}
       {deadlinesAction}
+      {degreeAction}
       {historyAction}
     </ActionPanel.Section>
   );
@@ -468,6 +471,7 @@ function Registration() {
           actions={
             <ActionPanel>
               {deadlinesAction}
+              {degreeAction}
               {historyAction}
               {common}
             </ActionPanel>
@@ -489,6 +493,7 @@ function Registration() {
               {canAdd && (
                 <Action.Push title="Search Course Catalog" icon={Icon.MagnifyingGlass} target={addTarget(searchText)} />
               )}
+              {degreeAction}
               {common}
             </ActionPanel>
           }
@@ -541,7 +546,7 @@ function Registration() {
                             .split(";")
                             .filter((t) => /\d/.test(t))
                             .map((t) => classTime(t))}
-                          note={`*Pending ${drop ? "drop" : "add"}, not sent to Disha yet.*`}
+                          note={`*Pending ${drop ? "drop" : "add"}. Submit Pending Changes to apply.*`}
                           portalUrl={web.registration}
                           actions={submitAction}
                           destructiveActions={discardAction(x)}
@@ -553,6 +558,7 @@ function Registration() {
                     <ActionPanel.Section title="Registration">
                       {browseAction(Keyboard.Shortcut.Common.New)}
                       {deadlinesAction}
+                      {degreeAction}
                       {historyAction}
                     </ActionPanel.Section>
                     {toggleDetailAction}
@@ -575,7 +581,7 @@ function Registration() {
             accessories={showsDetail ? undefined : [{ text: windowState }]}
             detail={
               <List.Item.Detail
-                markdown={`### Browse Course Catalog\n\nSearch every course offered in ${periodTitle(period)}, check clashes with your timetable, and queue adds.`}
+                markdown={`### Browse Course Catalog\n\nBrowse courses for ${periodTitle(period)} and check for timetable conflicts.`}
               />
             }
             actions={
@@ -583,7 +589,10 @@ function Registration() {
                 {browseAction()}
                 {deadlinesAction ?? historyAction}
                 {submitAction}
-                <ActionPanel.Section title="Registration">{deadlinesAction && historyAction}</ActionPanel.Section>
+                <ActionPanel.Section title="Registration">
+                  {degreeAction}
+                  {deadlinesAction && historyAction}
+                </ActionPanel.Section>
                 {toggleDetailAction}
                 {common}
               </ActionPanel>
@@ -675,7 +684,7 @@ function PendingDetail({ item: x, basket, offering }: { item: DraftItem; basket?
   const segments = segmentsText(offering?.segment_code);
   return (
     <List.Item.Detail
-      markdown={`### ${title}\n\n*Queued in your draft, not sent to Disha yet.*`}
+      markdown={`### ${title}\n\n*Saved in Disha. Awaiting submission.*`}
       metadata={
         <Metadata>
           <Metadata.Label title="Change" text={isDrop(x) ? "Drop" : "Add"} />
@@ -802,7 +811,7 @@ function ActivityView({ roll, names }: { roll: string; names: Record<string, str
         <List.EmptyView
           icon={Icon.Clock}
           title="No Registration History"
-          description="Your course adds, drops, and submissions will appear here."
+          description="No courses added or dropped."
           actions={
             <ActionPanel>
               <CommonActions url={web.registration} onRefresh={revalidate} />
