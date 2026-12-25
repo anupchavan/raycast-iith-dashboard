@@ -15,10 +15,29 @@ type Client = Pick<
   "available" | "draft" | "myCourses" | "timetable" | "validate" | "queueDrop" | "queueAdd" | "removeDraftItem"
 >;
 
+const slotMessage = /^(?:you already have a course in this timetable slot|timetable slot conflict)[.!]?$/i;
+
+export function isSlotOnly(o: Offering) {
+  const message = o.ineligibility_message?.trim();
+  return message ? slotMessage.test(message) : isSlotClash(o);
+}
+
+export function slotRefusal(value: Validation | Error | null | undefined) {
+  if (!value) return false;
+  if (value instanceof Error) return value instanceof SlotRefusal || slotMessage.test(value.message.trim());
+  const failed = value.checks?.filter((c) => !c.passed) ?? [];
+  if (failed.length)
+    return failed.every((c) => (c.message?.trim() ? slotMessage.test(c.message.trim()) : c.name === "slot_conflict"));
+  const message = value.message?.trim();
+  return message ? slotMessage.test(message) : ["105", "SLOT_CONFLICT"].includes(String(value.code));
+}
+
+class SlotRefusal extends Error {}
+
 export function isSlotClash(o: Offering) {
   return (
     ["105", "SLOT_CONFLICT"].includes(String(o.ineligibility_code)) ||
-    /already have a course in this timetable slot/i.test(o.ineligibility_message ?? "")
+    /already have a course in this timetable slot|timetable slot conflict/i.test(o.ineligibility_message ?? "")
   );
 }
 
@@ -88,7 +107,8 @@ function reason(validation: Validation | null | undefined, fallback: string) {
     ?.filter((c) => !c.passed)
     .map((c) => c.message)
     .filter(Boolean);
-  return new Error(failed?.join(" ") || validation?.message || fallback);
+  const message = failed?.join(" ") || validation?.message || fallback;
+  return slotRefusal(validation) ? new SlotRefusal(message) : new Error(message);
 }
 
 // A queued addition has to be removed by draft item ID, not by dropping a registration.
@@ -189,13 +209,7 @@ export async function replaceCourse(
 
   const validate = () => client.validate({ ...body, phase: phaseOf(target) });
   const preflight = await validate();
-  const failures = preflight.checks?.filter((c) => !c.passed) ?? [];
-  if (
-    !preflight.eligible &&
-    (failures.length
-      ? failures.some((c) => c.name !== "slot_conflict")
-      : !["105", "SLOT_CONFLICT"].includes(String(preflight.code)))
-  ) {
+  if (!preflight.eligible && !slotRefusal(preflight)) {
     throw reason(preflight, `Disha refused ${target.course_code}.`);
   }
 

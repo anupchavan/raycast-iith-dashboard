@@ -350,7 +350,10 @@ function Registration() {
       myMeetings={data?.meetings ?? []}
       pendingDrops={pendingDrops}
       takenBefore={data?.takenBefore ?? {}}
-      onQueued={revalidate}
+      onQueued={() => {
+        setSearchText("");
+        void revalidate();
+      }}
     />
   );
 
@@ -436,6 +439,7 @@ function Registration() {
         period ? `Search registered courses in ${periodTitle(period)}` : "Search registered courses"
       }
       filtering={{ keepSectionOrder: true }}
+      searchText={searchText}
       onSearchTextChange={setSearchText}
       searchBarAccessory={
         (data?.openNames.length ?? 0) > 1 ? (

@@ -28,7 +28,7 @@ function loadHelper() {
     else delete require.extensions[".ts"];
   }
 }
-const { replaceCourse, sameItems, registrationConflicts } = loadHelper();
+const { replaceCourse, sameItems, registrationConflicts, slotRefusal, isSlotOnly, isSlotClash } = loadHelper();
 const period = "mock semester";
 const times = "Mon 08:00-09:25; Thu 13:00-14:25";
 function course(id) {
@@ -247,4 +247,73 @@ test("a persistent portal refusal preserves the existing drop", async () => {
   await assert.rejects(f.run, /Slot still occupied/);
   assert.deepEqual(f.writes, []);
   assert.deepEqual(f.pending, original);
+});
+
+test("recognize the short timetable refusal without hiding a second restriction", () => {
+  const target = { ...course("CS5760"), eligible: false, ineligibility_message: "Timetable slot conflict" };
+  assert.equal(isSlotOnly(target), true);
+  assert.equal(
+    isSlotOnly({
+      ...target,
+      ineligibility_code: 105,
+      ineligibility_message: "Timetable slot conflict. Missing prerequisite.",
+    }),
+    false,
+  );
+  assert.equal(slotRefusal(new Error("Timetable slot conflict")), true);
+  assert.equal(slotRefusal({ eligible: false, code: 105 }), true);
+  assert.equal(
+    slotRefusal({
+      eligible: false,
+      checks: [
+        { name: "slot_conflict", passed: false },
+        { name: "basket", passed: false },
+      ],
+    }),
+    false,
+  );
+  assert.equal(
+    slotRefusal(new Error("Review Pending Changes before submitting. Disha could not confirm the original draft.")),
+    false,
+  );
+});
+
+for (const stage of ["validation", "queue", "http"]) {
+  test("surface a slot conflict at " + stage + " without losing an existing drop", async () => {
+    const f = pendingDrop();
+    const before = structuredClone(f.pending);
+    const validation = {
+      eligible: false,
+      checks: [{ name: "slot_conflict", passed: false, message: "Timetable slot conflict" }],
+    };
+    if (stage === "validation") f.api.validate = () => validation;
+    if (stage === "queue") f.api.queueAdd = () => ({ ok: false, validation });
+    if (stage === "http")
+      f.api.validate = () => {
+        throw new Error("Timetable slot conflict");
+      };
+    await assert.rejects(f.run, slotRefusal);
+    assert.deepEqual(f.pending, before);
+    assert.deepEqual(f.writes, []);
+  });
+}
+
+test("preserve a combined slot and prerequisite refusal before editing the draft", async () => {
+  const f = fixture();
+  f.api.validate = () => ({ eligible: false, code: "105", message: "Timetable slot conflict. Missing prerequisite." });
+  await assert.rejects(f.run, (err) => !slotRefusal(err) && /Missing prerequisite/.test(err.message));
+  assert.deepEqual(f.writes, []);
+});
+
+test("a message-only slot conflict permits a confirmed swap after revalidation", async () => {
+  const f = fixture();
+  f.api.validate = () =>
+    f.pending.includes(f.queued) ? { eligible: false, message: "Timetable slot conflict" } : { eligible: true };
+  await f.run();
+  assert.deepEqual(f.writes, ["drop R", "remove q", "add T"]);
+});
+test("a combined catalog restriction shows the overlap but offers no swap", () => {
+  const o = { ...course("T"), ineligibility_message: "Timetable slot conflict. Missing prerequisite." };
+  assert.ok(isSlotClash(o));
+  assert.ok(!isSlotOnly(o));
 });

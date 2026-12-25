@@ -3,6 +3,7 @@ import {
   Action,
   ActionPanel,
   Alert,
+  Detail,
   Form,
   Icon,
   List,
@@ -39,7 +40,7 @@ import {
   loadPublicCourses,
   sheetsMatchPeriod,
 } from "../lib/public-courses";
-import { registrationConflicts, isSlotClash, replaceCourse } from "../lib/replace-course";
+import { registrationConflicts, isSlotClash, isSlotOnly, slotRefusal, replaceCourse } from "../lib/replace-course";
 import { api } from "../lib/session";
 import { ClassMeeting, DAYS, ScheduleConflict, parseMeetings } from "../lib/timetable";
 import { DraftItem, Offering, Validation } from "../lib/types";
@@ -65,22 +66,24 @@ type Props = {
   initialSearch?: string;
 };
 
-/** "Flight Vehicle Aerodynamics, AE5030 (Mon 9:00 AM – 9:55 AM, Wed 11:00 AM – 11:55 AM)": each clashing course once. */
+function courseLabel(name: string, code: string) {
+  const title = courseName(name);
+  return title && title !== code ? `${title} (${code})` : code;
+}
+
 function conflictsText(conflicts: ScheduleConflict[], withTimes = true): string {
   const byCourse = new Map<string, { name: string; times: string[] }>();
   for (const c of conflicts) {
     const day = DAYS[c.day]?.slice(0, 3) ?? "";
     const entry = byCourse.get(c.withCode) ?? {
-      name: courseName(c.withName) + (c.pendingDropId ? " (drop pending)" : ""),
+      name: courseLabel(c.withName, c.withCode) + (c.pendingDropId ? " · Drop pending" : ""),
       times: [],
     };
     entry.times.push(`${day}\u00a0${clock(c.start)}\u00a0– ${clock(c.end)}`);
     byCourse.set(c.withCode, entry);
   }
-  return [...byCourse]
-    .map(
-      ([code, { name, times }]) => `${name ? `${code} · ${name}` : code}${withTimes ? ` (${times.join(", ")})` : ""}`,
-    )
+  return [...byCourse.values()]
+    .map(({ name, times }) => (withTimes ? `${name} · ${times.join(", ")}` : name))
     .join("; ");
 }
 
@@ -139,6 +142,10 @@ export function AddCourse({
     return [...myMeetings, ...extra];
   }, [data, myMeetings, queuedAddIds, addedIds]);
 
+  function reviewChanges() {
+    onQueued();
+    pop();
+  }
   const names = useMemo(() => new Map(data?.map((o) => [o.course_code, o.course_name])), [data]);
   const offerings = useMemo(() => (data ?? []).filter((o) => !takenSet.has(o.offering_id)), [data, takenSet]);
 
@@ -311,12 +318,9 @@ export function AddCourse({
           <List.Section key={s.title} title={s.title} subtitle={searching ? undefined : String(s.items.length)}>
             {s.items.map(({ offering: o, conflicts }) => {
               const addable = s.kind === "fits" || s.kind === "conflict" || s.kind === "again";
-              const slotOnly =
-                isSlotClash(o) &&
-                (!o.ineligibility_message?.trim() ||
-                  /^you already have a course in this timetable slot[.!]?$/i.test(o.ineligibility_message.trim()));
               const replace =
-                conflicts.length > 0 && !isClosed(o) && (addable || (s.kind === "ineligible" && slotOnly));
+                conflicts.length > 0 && !isClosed(o) && (addable || (s.kind === "ineligible" && isSlotOnly(o)));
+              const pendingOnly = replace && conflicts.every((c) => c.pendingDropId);
               const count = new Set(conflicts.map((c) => c.withCode)).size;
               return (
                 <List.Item
@@ -354,21 +358,28 @@ export function AddCourse({
                     <ActionPanel title={o.course_code}>
                       {replace && (
                         <Action.Push
-                          title={count === 1 ? "Replace Conflicting Course" : "Replace Conflicting Courses"}
-                          icon={Icon.Switch}
+                          title={
+                            pendingOnly
+                              ? "Add Course"
+                              : count === 1
+                                ? "Replace Conflicting Course"
+                                : "Replace Conflicting Courses"
+                          }
+                          icon={pendingOnly ? Icon.PlusCircle : Icon.Switch}
                           target={
                             <AddCourseForm
                               roll={roll}
                               period={period}
                               offering={o}
                               conflicts={conflicts}
-                              replacement={{ queuedIds: [...queuedAddIds, ...addedIds], closeCatalog: pop }}
+                              replacement={{ queuedIds: [...queuedAddIds, ...addedIds] }}
+                              reviewChanges={reviewChanges}
                               onQueued={onQueued}
                             />
                           }
                         />
                       )}
-                      {addable && (
+                      {addable && !pendingOnly && (
                         <Action.Push
                           title={
                             replace ? "Add Course Despite Conflict" : s.kind === "again" ? "Add Again" : "Add Course"
@@ -380,6 +391,7 @@ export function AddCourse({
                               period={period}
                               offering={o}
                               conflicts={conflicts}
+                              reviewChanges={reviewChanges}
                               onQueued={() => {
                                 setAddedIds((ids) => [...ids, o.offering_id]);
                                 onQueued();
@@ -437,9 +449,13 @@ function OfferingDetail(props: {
   if (o.eligible === false) {
     const reason = o.ineligibility_message?.trim();
     // A slot conflict may accompany another restriction. Keep any additional explanation from Disha.
-    const restriction = slotBlocked
-      ? reason?.replace(/^you already have a course in this timetable slot\b[.;,\s]*/i, "").trim()
-      : reason;
+    const restriction = isSlotOnly(o)
+      ? undefined
+      : slotBlocked
+        ? reason
+            ?.replace(/^(?:you already have a course in this timetable slot|timetable slot conflict)\b[.;,\s]*/i, "")
+            .trim()
+        : reason;
     if (restriction) {
       const detailed = restriction.replace(/\b[A-Z]{2,5}\d{4}[A-Z]?\b/g, (code) => {
         const name = props.names.get(code);
@@ -503,23 +519,24 @@ function AddCourseForm(props: {
   period: string;
   offering: Offering;
   conflicts: ScheduleConflict[];
-  replacement?: { queuedIds: string[]; closeCatalog: () => void };
+  replacement?: { queuedIds: string[] };
+  reviewChanges: () => void;
   onQueued: () => void;
 }) {
   const { roll, period, offering: o, conflicts, onQueued, replacement } = props;
-  const changes = [...new Map(conflicts.map((c) => [c.withCode, c])).values()].map(
-    (c) =>
-      (c.pendingDropId
-        ? "Keep pending drop"
-        : c.withOfferingId && replacement?.queuedIds.includes(c.withOfferingId)
-          ? "Remove pending add"
-          : "Queue drop") +
-      " — " +
-      c.withCode +
-      " · " +
-      c.withName,
-  );
-  const replaceTitle = changes.length === 1 ? "Replace Course" : "Replace Courses";
+  const overlaps = [...new Map(conflicts.map((c) => [c.withCode, c])).values()];
+  const pending = overlaps.filter((c) => c.pendingDropId).map((c) => c.withCode);
+  const pendingOnly = !!replacement && pending.length > 0 && pending.length === overlaps.length;
+  const changes = overlaps.map((c) => {
+    const label = courseLabel(c.withName, c.withCode);
+    if (c.pendingDropId) return pendingOnly ? label : "Pending drop: " + label;
+    return (
+      (c.withOfferingId && replacement?.queuedIds.includes(c.withOfferingId) ? "Discard pending add: " : "Drop ") +
+      label
+    );
+  });
+  const replaceTitle = overlaps.length === 1 ? "Replace Course" : "Replace Courses";
+  const [blocked, setBlocked] = useState(false);
   const { pop } = useNavigation();
   const busy = useRef(false);
 
@@ -552,6 +569,11 @@ function AddCourseForm(props: {
       busy.current = true;
       const toast = await showToast({ style: Toast.Style.Animated, title: "Checking with Disha" });
       const refuse = async (v: Validation | null | undefined, activeToast: Toast) => {
+        if (slotRefusal(v)) {
+          await activeToast.hide();
+          setBlocked(true);
+          return;
+        }
         const failed = (v?.checks ?? []).filter((c) => !c.passed);
         const messages = failed
           .map((c) => c.message)
@@ -580,45 +602,47 @@ function AddCourseForm(props: {
           ...(o.credits_variable ? { credits: Number(values.credits) } : {}),
           ...(o.course_name_variable ? { course_name: values.title.trim() } : {}),
         };
+        // If all drops are already pending, no draft edits are needed to check eligibility.
+        if (!replacement || pendingOnly) {
+          const check = await api(roll).validate({ ...body, phase: phaseOf(o) });
+          if (!check.eligible) {
+            await refuse(check, activeToast);
+            return false;
+          }
+        }
+        await activeToast.hide();
         if (replacement) {
-          await activeToast.hide();
           const type = shortType(baskets.find((b) => b.id === values.basket)?.label ?? values.basket);
           const confirmed = await confirmAlert({
-            title:
-              changes.length === 1
-                ? `Replace ${conflicts[0].withCode} with ${o.course_code}?`
-                : `Replace ${changes.length} courses with ${o.course_code}?`,
+            title: pendingOnly
+              ? `Add ${o.course_code} to Pending Changes?`
+              : `Replace ${overlaps.length === 1 ? conflicts[0].withCode : overlaps.length + " courses"} with ${o.course_code}?`,
             message: [
-              ...changes,
-              `Add — ${o.course_code} · ${body.course_name || o.course_name} (${type}${body.credits ? ", " + body.credits + " credits" : ""})`,
+              ...(pendingOnly
+                ? [`${pending.length === 1 ? "Pending drop" : "Pending drops"}: ${changes.join(", ")}`]
+                : changes),
+              `Add ${courseLabel(body.course_name || o.course_name, o.course_code)}`,
+              `Type: ${type}${body.credits != null ? ", " + body.credits + " credits" : ""}`,
               "",
-              "Review and submit Pending Changes to complete registration.",
+              "Submit Pending Changes to register.",
             ].join("\n"),
-            icon: Icon.Warning,
-            primaryAction: { title: replaceTitle, style: Alert.ActionStyle.Destructive },
+            icon: pendingOnly ? Icon.PlusCircle : Icon.Warning,
+            primaryAction: {
+              title: pendingOnly ? "Add Course" : replaceTitle,
+              style: pendingOnly ? Alert.ActionStyle.Default : Alert.ActionStyle.Destructive,
+            },
             dismissAction: { title: "Cancel" },
           });
           if (!confirmed) return false;
           activeToast = await showToast({ style: Toast.Style.Animated, title: "Updating Pending Changes" });
-          try {
-            await replaceCourse(api(roll), period, o, conflicts, body, replacement.queuedIds);
-            activeToast.style = Toast.Style.Success;
-            activeToast.title = "Pending Changes Updated";
-            activeToast.message = "Review the changes before submitting.";
-          } finally {
-            onQueued();
-            pop();
-            replacement.closeCatalog();
-          }
+          await replaceCourse(api(roll), period, o, conflicts, body, replacement.queuedIds);
+          activeToast.style = Toast.Style.Success;
+          activeToast.title = "Pending Changes Updated";
+          activeToast.message = "Review the changes before submitting.";
+          pop();
+          props.reviewChanges();
           return true;
         }
-        const check = await api(roll).validate({ ...body, phase: phaseOf(o) });
-        if (!check.eligible) {
-          await refuse(check, activeToast);
-          return false;
-        }
-        await activeToast.hide();
-
         const basketLabel = shortType(baskets.find((b) => b.id === values.basket)?.label ?? values.basket);
         const details = [
           o.course_name,
@@ -649,7 +673,14 @@ function AddCourseForm(props: {
         return true;
       } catch (e) {
         await activeToast.hide();
-        await showError(`Unable to add ${o.course_code}`, e);
+        if (e instanceof Error && slotRefusal(e)) setBlocked(true);
+        else {
+          if (replacement) {
+            pop();
+            props.reviewChanges();
+          }
+          await showError(`Unable to add ${o.course_code}`, e);
+        }
         return false;
       } finally {
         busy.current = false;
@@ -657,16 +688,57 @@ function AddCourseForm(props: {
     },
   });
 
+  if (blocked) {
+    const slot = slotName(o.slot_code);
+    const location = slot ? `slot ${slot}` : "this time slot";
+    const occupied = overlaps.map(
+      (c) => `**${courseLabel(c.withName, c.withCode)}**${c.pendingDropId ? " · Drop pending" : ""}`,
+    );
+    const markdown = [
+      `## ${courseLabel(o.course_name, o.course_code)} wasn’t added`,
+      occupied.length
+        ? `Disha still shows ${location} as occupied.`
+        : `Disha reports a conflict in ${location}. Review your registration for recent changes.`,
+      ...occupied,
+      pending.length
+        ? `**Submitting now could drop ${pending.join(", ")} without adding ${o.course_code}.**`
+        : replacement
+          ? "No replacement was submitted."
+          : undefined,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+    return (
+      <Detail
+        navigationTitle="Schedule Conflict"
+        markdown={markdown}
+        actions={
+          <ActionPanel>
+            <Action
+              title={pending.length ? "Review Pending Changes" : "Review Registration"}
+              icon={Icon.List}
+              onAction={() => {
+                pop();
+                props.reviewChanges();
+              }}
+            />
+            <Action.OpenInBrowser url={web.registration} />
+          </ActionPanel>
+        }
+      />
+    );
+  }
+
   return (
     <Form
       isLoading={isLoading}
-      navigationTitle={replacement ? `Replace with ${o.course_code}` : `Add ${o.course_code}`}
+      navigationTitle={replacement && !pendingOnly ? `Replace with ${o.course_code}` : `Add ${o.course_code}`}
       searchBarAccessory={<Form.LinkAccessory target={web.registration} text="Open in Browser" />}
       actions={
         <ActionPanel>
           <Action.SubmitForm
-            title={replacement ? replaceTitle : "Add Course"}
-            icon={replacement ? Icon.Switch : Icon.PlusCircle}
+            title={replacement && !pendingOnly ? replaceTitle : "Add Course"}
+            icon={replacement && !pendingOnly ? Icon.Switch : Icon.PlusCircle}
             onSubmit={handleSubmit}
           />
           <DegreeAction roll={roll} period={period} />
@@ -676,7 +748,10 @@ function AddCourseForm(props: {
     >
       <Form.Description title="Course" text={`${o.course_name} (${o.course_code})`} />
       {replacement ? (
-        <Form.Description title="Proposed Changes" text={changes.join("\n")} />
+        <Form.Description
+          title={pendingOnly ? (pending.length === 1 ? "Pending Drop" : "Pending Drops") : "Changes"}
+          text={changes.join("\n")}
+        />
       ) : (
         conflicts.length > 0 && (
           <Form.Description title="Schedule Conflict" text={`Overlaps with ${conflictsText(conflicts)}.`} />
