@@ -1,12 +1,28 @@
-import { Action, ActionPanel, Cache, Detail, Form, Icon, List, Toast, showToast, useNavigation } from "@raycast/api";
+import {
+  Action,
+  ActionPanel,
+  Alert,
+  Cache,
+  Color,
+  Detail,
+  Form,
+  Icon,
+  List,
+  Toast,
+  confirmAlert,
+  showToast,
+  useNavigation,
+} from "@raycast/api";
 import { useCachedPromise } from "@raycast/utils";
-import { useSyncExternalStore } from "react";
+import { ReactNode, useSyncExternalStore } from "react";
+import { AuthError } from "../lib/api";
 import {
   Bucket,
   Entry,
   Plan,
   Source,
   buckets,
+  bucketOf,
   schemeFor,
   blankPlan,
   adjustment,
@@ -16,7 +32,9 @@ import {
   degreeCredits,
   outlook,
 } from "../lib/degree";
+import { showError } from "../lib/errors";
 import { loadCoursesAndGrades } from "../lib/grades";
+import { cachedBaskets } from "../lib/offerings";
 import { api, getProfile } from "../lib/session";
 import { DraftItem } from "../lib/types";
 
@@ -24,15 +42,28 @@ const cache = new Cache();
 const subscribe = cache.subscribe.bind(cache);
 function usePlan(roll: string): Plan | undefined {
   const saved = useSyncExternalStore(subscribe, () => cache.get("degree:" + roll));
-  if (saved) return JSON.parse(saved);
+  if (saved) {
+    try {
+      const parsed = JSON.parse(saved) as Plan;
+      if (parsed && typeof parsed.total === "number" && parsed.targets && parsed.adjustments) return parsed;
+    } catch {
+      // Ignore corrupt local plan and fall back to batch default.
+    }
+  }
   const profile = getProfile();
   if (profile?.roll === roll) return schemeFor(profile.email);
 }
 const refreshMessage = "Refresh your registration to see current credits.";
 async function registrationSource(roll: string, period: string): Promise<Source> {
   const [data, draft] = await Promise.all([loadCoursesAndGrades(roll), api(roll).draft(period)]);
-  if (data.savedCoursesAt || draft.period_name.trim() !== period) throw new Error(refreshMessage);
-  return { ...data, period, pending: draft.pending };
+  if (data.savedCoursesAt || draft.period_name?.trim() !== period) throw new Error(refreshMessage);
+  const baskets = cachedBaskets(roll, period);
+  const pending = (draft.pending ?? []).map((x) => {
+    if (!x.basket_id || bucketOf(x.basket_id)) return x;
+    const label = baskets?.find((b) => b.id === x.basket_id)?.label;
+    return label ? { ...x, basket_id: label } : x;
+  });
+  return { ...data, period, pending };
 }
 export function DegreeAction({ roll, source, period }: { roll: string; source?: Source; period?: string }) {
   return (
@@ -49,7 +80,17 @@ export function useCreditTable(roll: string, source?: Source) {
   const result = progress(plan, source);
   return { full: degreeCredits(result), compact: degreeCredits(result, true) };
 }
-export function DegreeRow({ roll, source, detail }: { roll: string; source: Source; detail: boolean }) {
+export function DegreeRow({
+  roll,
+  source,
+  detail,
+  actions,
+}: {
+  roll: string;
+  source: Source;
+  detail: boolean;
+  actions?: ReactNode;
+}) {
   const plan = usePlan(roll);
   const result = plan && progress(plan, source);
   const summary = result && plan ? `${result.earned} of ${plan.total} cr earned` : "Requirements not set";
@@ -62,12 +103,15 @@ export function DegreeRow({ roll, source, detail }: { roll: string; source: Sour
       accessories={detail || !result ? undefined : [{ text: remaining }]}
       detail={
         <List.Item.Detail
-          markdown={["## Degree Progress", summary, remaining, result && degreeCredits(result, true)].join("\n\n")}
+          markdown={["## Degree Progress", summary, remaining, result && degreeCredits(result, true)]
+            .filter(Boolean)
+            .join("\n\n")}
         />
       }
       actions={
         <ActionPanel>
           <DegreeAction roll={roll} source={source} />
+          {actions}
         </ActionPanel>
       }
     />
@@ -75,13 +119,16 @@ export function DegreeRow({ roll, source, detail }: { roll: string; source: Sour
 }
 function RegistrationPlan({ roll, period }: { roll: string; period: string }) {
   const { data, error, isLoading, revalidate } = useCachedPromise(registrationSource, [roll, period], {
-    onError: () => undefined,
+    keepPreviousData: true,
+    onError: (e) => {
+      if (e instanceof AuthError) void showError("Session expired", e);
+    },
   });
-  if (!data || error || isLoading)
+  if (!data || error)
     return (
       <Detail
         navigationTitle="Degree Progress"
-        isLoading={!error}
+        isLoading={!error && isLoading}
         markdown={
           error?.message === refreshMessage
             ? refreshMessage
@@ -96,23 +143,15 @@ function RegistrationPlan({ roll, period }: { roll: string; period: string }) {
         }
       />
     );
-  return <Planner roll={roll} source={data} />;
+  return <Planner roll={roll} source={data} isLoading={isLoading} />;
 }
-export function Impact({
-  roll,
-  period,
-  candidate,
-  remove,
-}: {
-  roll: string;
-  period: string;
-  candidate: DraftItem;
-  remove: string[];
-}) {
+export function useRegistrationProgress(roll: string, period: string) {
   const plan = usePlan(roll);
   const { data, error, isLoading } = useCachedPromise(registrationSource, [roll, period], {
     execute: !!plan,
-    onError: () => undefined,
+    onError: (e) => {
+      if (e instanceof AuthError) void showError("Session expired", e);
+    },
   });
   const message = !plan
     ? "Open Degree Progress to set credit targets"
@@ -123,6 +162,17 @@ export function Impact({
       : !data || isLoading
         ? "Calculating credits…"
         : undefined;
+  return { plan, data: message ? undefined : data, message, loading: !!plan && !error && (isLoading || !data) };
+}
+export function Impact({
+  progress: { plan, data, message },
+  candidate,
+  remove,
+}: {
+  progress: ReturnType<typeof useRegistrationProgress>;
+  candidate: DraftItem;
+  remove: string[];
+}) {
   if (message || !data || !plan) return <Form.Description title="Degree Progress" text={message ?? "Unavailable"} />;
   return (
     <>
@@ -145,8 +195,9 @@ function Targets({ plan, save, initial }: Settings & { initial?: boolean }) {
             onSubmit={(v: Record<string, string>) => {
               const targets = { ...plan.targets };
               for (const k of buckets) targets[k] = Number(v[k]);
+              const total = Number(v.total);
               if (
-                !(Number(v.total) > 0) ||
+                !(total > 0) ||
                 [...buckets, "total"].some((k) => !v[k]?.trim() || !Number.isFinite(Number(v[k])) || Number(v[k]) < 0)
               ) {
                 void showToast({
@@ -155,7 +206,15 @@ function Targets({ plan, save, initial }: Settings & { initial?: boolean }) {
                 });
                 return;
               }
-              save({ ...plan, total: Number(v.total), targets });
+              const sum = Object.values(targets).reduce((a, b) => a + b, 0);
+              if (total < sum) {
+                void showToast({
+                  style: Toast.Style.Failure,
+                  title: `Degree total must be at least ${sum} credits`,
+                });
+                return;
+              }
+              save({ ...plan, total, targets });
               if (!initial) pop();
             }}
           />
@@ -191,8 +250,8 @@ function Adjust({ entry, plan, save }: Settings & { entry: Entry }) {
             title="Save Adjustment"
             onSubmit={(v: { bucket: string; credits: string }) => {
               const n = Number(v.credits);
-              if (!v.credits.trim() || !Number.isFinite(n) || n < 0) {
-                void showToast({ style: Toast.Style.Failure, title: "Enter 0 or more credits" });
+              if (!v.credits.trim() || !Number.isFinite(n) || n <= 0) {
+                void showToast({ style: Toast.Style.Failure, title: "Enter more than 0 credits" });
                 return;
               }
               const adjustments = { ...plan.adjustments };
@@ -231,13 +290,14 @@ function Adjust({ entry, plan, save }: Settings & { entry: Entry }) {
   );
 }
 function Courses({
+  plan: initialPlan,
   roll,
   source,
   save,
   filter,
   title,
 }: Settings & { roll: string; source: Source; filter?: Bucket | "review"; title: string }) {
-  const plan = usePlan(roll)!;
+  const plan = usePlan(roll) ?? initialPlan;
   const result = progress(plan, source);
   const entries =
     filter === "review"
@@ -248,13 +308,22 @@ function Courses({
   return (
     <List navigationTitle={title} searchBarPlaceholder="Search course names or codes">
       <List.EmptyView
-        title={filter === "review" ? "No Courses to Review" : filter ? "No Courses in This Category" : "No Courses"}
+        title={
+          entries.length > 0
+            ? "No Matching Courses"
+            : filter === "review"
+              ? "No Courses to Review"
+              : filter
+                ? "No Courses in This Category"
+                : "No Courses"
+        }
       />
       {entries.map((e) => (
         <List.Item
           key={e.code}
           title={e.name || e.code}
           subtitle={e.name ? e.code : undefined}
+          keywords={[e.code, e.status, e.type, ...(e.adjusted ? ["adjusted"] : [])].filter(Boolean)}
           accessories={[{ text: e.adjusted ? e.status + " · Adjusted" : e.status }, { text: e.credits + " cr" }]}
           actions={
             <ActionPanel>
@@ -270,7 +339,7 @@ function Courses({
     </List>
   );
 }
-function Planner({ roll, source }: { roll: string; source: Source }) {
+function Planner({ roll, source, isLoading }: { roll: string; source: Source; isLoading?: boolean }) {
   const current = usePlan(roll);
   const save = (p: Plan) => {
     cache.set("degree:" + roll, JSON.stringify(p));
@@ -295,14 +364,31 @@ function Planner({ roll, source }: { roll: string; source: Source }) {
       "Course exceptions and sources: ",
     ].join("\n"),
   );
+  const profile = getProfile();
+  const canRestore = profile?.roll === roll && !!schemeFor(profile.email) && !!cache.get("degree:" + roll);
+  const restoreAction = canRestore ? (
+    <ActionPanel.Section>
+      <Action
+        title="Restore Batch Defaults"
+        icon={Icon.Undo}
+        style={Action.Style.Destructive}
+        onAction={async () => {
+          const ok = await confirmAlert({
+            title: "Restore Batch Defaults?",
+            message: "Your custom credit targets and local course adjustments will be cleared.",
+            icon: { source: Icon.Undo, tintColor: Color.Red },
+            primaryAction: { title: "Restore Defaults", style: Alert.ActionStyle.Destructive },
+          });
+          if (ok) cache.remove("degree:" + roll);
+        }}
+      />
+    </ActionPanel.Section>
+  ) : null;
   const edit = (
     <>
       <Action.Push title="Edit Requirements" icon={Icon.Pencil} target={<Targets {...settings} />} />
       <Action.CopyToClipboard title="Copy Requirements as JSON" content={sharedTargets} />
       <Action.OpenInBrowser title="Propose Batch Requirements on GitHub" url={proposal.toString()} />
-      {schemeFor(getProfile()?.email ?? "") && cache.get("degree:" + roll) && (
-        <Action title="Restore Batch Defaults" icon={Icon.Undo} onAction={() => cache.remove("degree:" + roll)} />
-      )}
     </>
   );
   const all = (
@@ -312,7 +398,11 @@ function Planner({ roll, source }: { roll: string; source: Source }) {
   const countLabel = result.hasChanges ? "Registered + Pending" : result.term;
   const changes = result.items.filter((e) => e.adjusted);
   return (
-    <List navigationTitle="Degree Progress" searchBarPlaceholder="Search requirements or adjustments">
+    <List
+      isLoading={isLoading}
+      navigationTitle="Degree Progress"
+      searchBarPlaceholder="Search requirements or adjustments"
+    >
       <List.Item
         title={outlook(result)}
         subtitle={
@@ -325,6 +415,7 @@ function Planner({ roll, source }: { roll: string; source: Source }) {
           <ActionPanel>
             {all}
             {edit}
+            {restoreAction}
           </ActionPanel>
         }
       />
@@ -342,6 +433,7 @@ function Planner({ roll, source }: { roll: string; source: Source }) {
                   target={<Courses {...settings} filter="review" title="Unconfirmed Courses" />}
                 />
                 {edit}
+                {restoreAction}
               </ActionPanel>
             }
           />
@@ -386,6 +478,7 @@ function Planner({ roll, source }: { roll: string; source: Source }) {
                     />
                     {edit}
                     {all}
+                    {restoreAction}
                   </ActionPanel>
                 }
               />
@@ -398,6 +491,7 @@ function Planner({ roll, source }: { roll: string; source: Source }) {
             key={e.code}
             title={e.name ? `${e.name} (${e.code})` : e.code}
             subtitle={adjustment(e)}
+            keywords={[e.code, e.name, e.type].filter(Boolean)}
             actions={
               <ActionPanel>
                 <Action.Push title="Edit Adjustment" icon={Icon.Pencil} target={<Adjust {...settings} entry={e} />} />
@@ -411,6 +505,7 @@ function Planner({ roll, source }: { roll: string; source: Source }) {
                   }}
                 />
                 {edit}
+                {restoreAction}
               </ActionPanel>
             }
           />

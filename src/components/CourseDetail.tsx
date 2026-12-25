@@ -6,7 +6,8 @@ import { web } from "../lib/api";
 import { courseType } from "../lib/course-type";
 import {
   classTime,
-  cleanInstructorName,
+  courseCategory,
+  courseInstructors,
   courseName,
   formatDateTime,
   roomName,
@@ -23,10 +24,8 @@ import { FacultyActions } from "./FacultyActions";
 const { Metadata: ListMetadata } = List.Item.Detail;
 
 function courseFacts(c: MyCourse, showDeadlines: boolean) {
-  const type = courseType(c.elective_type);
-  const people = [
-    ...new Set([c.instructor_name, c.coordinator_name, c.faculty_name].map(cleanInstructorName).filter(Boolean)),
-  ] as string[];
+  const type = courseType(courseCategory(c));
+  const people = courseInstructors(c);
   const times = [
     ...new Set(
       (c.slot_blocks ?? [])
@@ -125,15 +124,26 @@ export function CourseDetailScreen(props: {
   fallbackType?: string;
   fallbackSlot?: string;
   fallbackSegments?: string;
+  fallbackInstructors?: string[];
   grade?: string;
   awaited?: boolean;
   portalUrl?: string;
 }) {
   const { course: c, fallbackCode, fallbackName, fallbackRoom, fallbackTimes, grade, awaited, portalUrl } = props;
-  const { actions, destructiveActions, note, fallbackCredits, fallbackType, fallbackSlot, fallbackSegments } = props;
+  const {
+    actions,
+    destructiveActions,
+    note,
+    fallbackCredits,
+    fallbackType,
+    fallbackSlot,
+    fallbackSegments,
+    fallbackInstructors,
+  } = props;
   const code = c?.course_code ?? fallbackCode ?? "";
   const title = courseName(c?.course_name ?? fallbackName) || code;
   const facts = c ? courseFacts(c, false) : undefined;
+  const people = facts?.people.length ? facts.people : (fallbackInstructors ?? []);
   const times = facts?.times.length ? facts.times : (fallbackTimes ?? []);
   const type = facts?.type.label ?? fallbackType;
   const slot = facts?.slot ?? fallbackSlot;
@@ -165,11 +175,8 @@ export function CourseDetailScreen(props: {
           {grade && <Detail.Metadata.Label title="Grade" text={pts !== undefined ? `${grade} (${pts} pts)` : grade} />}
           {!grade && awaited && <Detail.Metadata.Label title="Grade" text="Awaited" icon={icons.awaited} />}
           {type && <Detail.Metadata.Label title="Type" text={type} />}
-          {!!facts?.people.length && (
-            <Detail.Metadata.Label
-              title={facts.people.length > 1 ? "Instructors" : "Instructor"}
-              text={facts.people.join(", ")}
-            />
+          {!!people.length && (
+            <Detail.Metadata.Label title={people.length > 1 ? "Instructors" : "Instructor"} text={people.join(", ")} />
           )}
           {(c || fallbackCredits != null) && (
             <Detail.Metadata.Label title="Credits" text={String(c ? c.credits : (fallbackCredits ?? 0))} />
@@ -197,11 +204,11 @@ export function CourseDetailScreen(props: {
             code={code}
             name={title}
             room={rooms[0]}
-            instructor={facts?.people.join(", ")}
+            instructor={people.join(", ") || undefined}
             grade={grade}
             omitCode
           />
-          <FacultyActions people={facts?.people ?? []} />
+          <FacultyActions people={people} />
           {destructiveActions && <ActionPanel.Section>{destructiveActions}</ActionPanel.Section>}
           <CommonActions url={url} />
         </ActionPanel>

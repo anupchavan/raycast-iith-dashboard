@@ -3,6 +3,7 @@ import { showFailureToast } from "@raycast/utils";
 import { useEffect, useState } from "react";
 import { countdownShort, msUntilNextDeadlineTick, readDeadlinesCache, upcomingDeadlines } from "../lib/deadlines-cache";
 import { formatDateTime } from "../lib/format";
+import { isCurrentAccountCached } from "../lib/session";
 
 // Cache-only widget: reads ONLY deadlines cached by Register for Courses and Course Feedback.
 // Zero network requests, zero LocalStorage reads, no background interval.
@@ -17,8 +18,9 @@ async function openDishaCommand(name: "registration" | "course-feedback", label:
 
 export default function DeadlinesWidget() {
   const [tick, setTick] = useState(0);
-  const cached = readDeadlinesCache();
-  const hasCache = cached.registration !== undefined || cached.feedback !== undefined;
+  const cached = isCurrentAccountCached() ? readDeadlinesCache() : {};
+  const hasReg = cached.registration !== undefined;
+  const hasFb = cached.feedback !== undefined;
   const now = Date.now();
   const items = upcomingDeadlines(cached, now, 9);
   const delay = msUntilNextDeadlineTick(items, now);
@@ -28,15 +30,26 @@ export default function DeadlinesWidget() {
     return () => clearTimeout(timer);
   }, [tick, delay]);
 
-  const emptyState = hasCache
-    ? {
-        title: "No upcoming deadlines",
-        subtitle: "Registration and feedback are closed",
-      }
-    : {
-        title: "No deadlines loaded",
-        subtitle: "Open Register for Courses to load them",
-      };
+  const emptyState =
+    hasReg && hasFb
+      ? {
+          title: "No upcoming deadlines",
+          subtitle: "Registration and feedback are closed",
+        }
+      : hasReg
+        ? {
+            title: "No registration deadlines",
+            subtitle: "Open Course Feedback to check feedback",
+          }
+        : hasFb
+          ? {
+              title: "No feedback deadlines",
+              subtitle: "Open Register for Courses to check registration",
+            }
+          : {
+              title: "No deadlines loaded",
+              subtitle: "Open Register for Courses or Course Feedback",
+            };
 
   return (
     <Widget.List

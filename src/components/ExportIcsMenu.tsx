@@ -27,14 +27,21 @@ async function exportIcs(period: string, meetings: ClassMeeting[], academicDates
     const name = `IITH ${periodTitle(period)}${academicDates ? "" : " Classes"}`.replace(/[^\w –-]+/g, "").trim();
     const file = join(folder, `${name}.ics`);
     writeFileSync(file, text, "utf8");
+    const isMac = process.platform === "darwin";
     await showToast({
       style: Toast.Style.Success,
       title: "Saved Calendar to Downloads",
       message: [plural(classCount, "weekly class"), dateCount ? plural(dateCount, "date") : ""]
         .filter(Boolean)
         .join(", "),
-      primaryAction: { title: "Open in Calendar", onAction: () => open(file, "com.apple.iCal") },
-      secondaryAction: { title: "Show in Finder", onAction: () => showInFinder(file) },
+      primaryAction: {
+        title: "Open in Calendar",
+        onAction: () => (isMac ? open(file, "com.apple.iCal") : open(file)),
+      },
+      secondaryAction: {
+        title: isMac ? "Show in Finder" : "Show in File Explorer",
+        onAction: () => showInFinder(file),
+      },
     });
   } catch (error) {
     await showFailureToast(error, { title: "Unable to save calendar" });

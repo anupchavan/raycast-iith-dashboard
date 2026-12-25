@@ -42,6 +42,7 @@ function loadModules() {
       ...require("../src/lib/session.ts"),
       ...require("../src/lib/offerings.ts"),
       ...require("../src/lib/api.ts"),
+      ...require("../src/lib/format.ts"),
     };
   } finally {
     Module._load = original;
@@ -51,14 +52,22 @@ function loadModules() {
 }
 const {
   api,
+  auth,
   stream,
   AuthError,
+  DishaError,
   OffCampusError,
   getSession,
   clearSession,
+  startSession,
+  profileMatchesEmail,
+  onProfileChange,
   parseBasketsStream,
   loadBaskets,
   cachedBaskets,
+  clock,
+  departmentTitle,
+  formatMinutes,
 } = loadModules();
 const token = (id) =>
   id + "." + Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 600 })).toString("base64url") + ".mock";
@@ -161,4 +170,48 @@ test("a late basket response cannot recreate the cache after logout", async () =
   });
   await loadBaskets("A", "P");
   assert.equal(cachedBaskets("A", "P"), undefined);
+});
+
+test("unauthenticated OTP 401 preserves Disha message and is not treated as expired session", async () => {
+  responses.push(() => Response.json({ detail: "Invalid OTP code" }, { status: 401 }));
+  await assert.rejects(
+    auth.verifyOtp("chal-1", "000000"),
+    (err) => err instanceof DishaError && !(err instanceof AuthError) && err.message === "Invalid OTP code",
+  );
+});
+
+test("subdomain loginEmail matches profile without logout loop and account switch clears cache", async () => {
+  cache.set("stale-key", "secret-A");
+  responses.push(() => Response.json({ id: "B", name: "Student B", email: "b@iith.ac.in" }));
+  await startSession({ access_token: token("B"), refresh_token: "ref-B" }, "b@cse.iith.ac.in");
+  assert.equal(cache.get("stale-key"), undefined);
+  const profile = JSON.parse(cache.get("profile"));
+  assert.equal(profileMatchesEmail(profile, "b@cse.iith.ac.in"), true);
+  assert.equal(profileMatchesEmail(profile, "b@iith.ac.in"), true);
+  assert.equal(profileMatchesEmail(profile, "other@iith.ac.in"), false);
+});
+
+test("failed refresh after silent logout does not notify listeners or remount OTP form", async () => {
+  login("A", "expired");
+  let notified = 0;
+  const off = onProfileChange(() => notified++);
+  try {
+    responses.push(async () => {
+      await clearSession({ silent: true });
+      return new Response(null, { status: 401 });
+    });
+    assert.equal(await getSession(), undefined);
+    assert.equal(notified, 0);
+  } finally {
+    off();
+  }
+});
+
+test("clock, departmentTitle and formatMinutes handle boundary and malformed inputs", () => {
+  assert.equal(clock("24:00", "12h"), "12:00\u00a0AM");
+  assert.equal(clock("00:00", "12h"), "12:00\u00a0AM");
+  assert.equal(clock("12:00", "12h"), "12:00\u00a0PM");
+  assert.equal(clock(":", "12h"), ":");
+  assert.equal(departmentTitle("MAE"), "Mechanical and Aerospace Engineering");
+  assert.equal(formatMinutes(NaN), "0m");
 });

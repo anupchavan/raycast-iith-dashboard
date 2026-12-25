@@ -14,6 +14,8 @@ Dashboard is an unofficial Raycast extension for IIT Hyderabad students. It conn
 
 These services can see normal network information such as your IP address. Each service controls its own records and retention. Opening an external link in your browser can also send information to the destination. For example, a Google Scholar search includes the instructor’s name.
 
+**Hostel & Mess Fees** checks access and reads charges from Pulse. Transaction History requests the account’s payment list and displays only hostel and mess entries. The command keeps these records in memory and does not write them to the extension cache. Opening a receipt passes the transaction ID in the Pulse page URL, which may appear in browser history. Payments and document uploads happen on Pulse.
+
 ## What stays on your device
 
 - **Preferences** include your institute email, time format and display settings.

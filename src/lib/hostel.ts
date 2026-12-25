@@ -9,11 +9,13 @@ const TIMEOUT_MS = 20_000;
 
 /** Lives only in memory for the current command run; cleared immediately on logout. */
 let cookie: string | undefined;
+let cookieRoll: string | undefined;
 let generation = 0;
 let signingIn: Promise<void> | undefined;
 onSessionCleared(() => {
   generation++;
   cookie = undefined;
+  cookieRoll = undefined;
   signingIn = undefined;
 });
 
@@ -47,25 +49,27 @@ async function send(method: "GET" | "POST", path: string, body?: unknown, withCo
 }
 
 // Parallel requests share one auth exchange instead of racing four exchanges.
-function signIn(current: number): Promise<void> {
-  signingIn ??= exchange(current).finally(() => {
+function signIn(current: number, roll?: string): Promise<void> {
+  signingIn ??= exchange(current, roll).finally(() => {
     if (generation === current) signingIn = undefined;
   });
   return signingIn;
 }
 
-async function exchange(current: number): Promise<void> {
+async function exchange(current: number, roll?: string): Promise<void> {
   let session = await getSession();
-  assertSession(current);
   if (!session) throw new AuthError();
+  assertSession(current);
+  if (roll && session.roll !== roll) throw new DishaError("Your account changed. Reopen this command.");
   let res = await send("POST", "/auth/student-portal/exchange", { access_token: session.accessToken }, false);
   if (res.status === 401) {
     await res.body?.cancel();
     assertSession(current);
     // The Disha token may have expired between checks: renew once and retry the exchange.
     session = await getSession(session.accessToken);
-    assertSession(current);
     if (!session) throw new AuthError();
+    assertSession(current);
+    if (roll && session.roll !== roll) throw new DishaError("Your account changed. Reopen this command.");
     res = await send("POST", "/auth/student-portal/exchange", { access_token: session.accessToken }, false);
   }
   await read(res);
@@ -75,6 +79,7 @@ async function exchange(current: number): Promise<void> {
     .map((c) => c.split(";")[0])
     .join("; ");
   if (!cookie) throw new DishaError("The hostel portal didn't start a session.");
+  cookieRoll = session.roll;
 }
 
 /** A 401 from the hostel portal must not wipe the user's working Disha session. */
@@ -86,9 +91,22 @@ async function read<T>(res: Response): Promise<T> {
   return readResponse<T>(res, "The hostel portal");
 }
 
-async function hostel<T>(method: "GET" | "POST", path: string, body?: unknown): Promise<T> {
+async function hostel<T>(method: "GET" | "POST", path: string, body?: unknown, roll?: string): Promise<T> {
   const current = generation;
-  if (!cookie) await signIn(current);
+  if (roll) {
+    const active = await getSession();
+    if (!active) throw new AuthError();
+    if (active.roll !== roll) {
+      cookie = undefined;
+      cookieRoll = undefined;
+      throw new DishaError("Your account changed. Reopen this command.");
+    }
+    if (cookieRoll && cookieRoll !== roll) {
+      cookie = undefined;
+      cookieRoll = undefined;
+    }
+  }
+  if (!cookie) await signIn(current, roll);
   assertSession(current);
   const sentCookie = cookie;
   let res = await send(method, path, body);
@@ -96,8 +114,11 @@ async function hostel<T>(method: "GET" | "POST", path: string, body?: unknown): 
     await res.body?.cancel();
     assertSession(current);
     // A concurrent request may already have replaced the expired cookie.
-    if (cookie === sentCookie) cookie = undefined;
-    if (!cookie) await signIn(current);
+    if (cookie === sentCookie) {
+      cookie = undefined;
+      cookieRoll = undefined;
+    }
+    if (!cookie) await signIn(current, roll);
     assertSession(current);
     res = await send(method, path, body);
   }
@@ -174,16 +195,20 @@ export type RebateSummary = {
 /** The body the portal's Rebate form sends: dates as yyyy-MM-dd. */
 export type RebateRequest = { start_date: string; end_date: string; reason: string };
 
-export const mess = {
-  sessions: () => hostel<Sessions>("GET", "/registration/sessions-for-register"),
-  capacity: () => hostel<Capacity>("GET", "/registration/capacity"),
-  mine: () => hostel<MyMess | null>("GET", "/registration/my"),
-  rebates: () => hostel<RebateSummary>("GET", "/rebate/my"),
-  /** Sends a rebate request for the dates given. */
-  requestRebate: (body: RebateRequest) => hostel<unknown>("POST", "/rebate/request", body),
-  /** Registers you for a mess for the session. */
-  register: (choice: MessChoice) => hostel<unknown>("POST", "/registration/register", choice),
-};
+export function messFor(roll?: string) {
+  return {
+    sessions: () => hostel<Sessions>("GET", "/registration/sessions-for-register", undefined, roll),
+    capacity: () => hostel<Capacity>("GET", "/registration/capacity", undefined, roll),
+    mine: () => hostel<MyMess | null>("GET", "/registration/my", undefined, roll),
+    rebates: () => hostel<RebateSummary>("GET", "/rebate/my", undefined, roll),
+    /** Sends a rebate request for the dates given. */
+    requestRebate: (body: RebateRequest) => hostel<unknown>("POST", "/rebate/request", body, roll),
+    /** Registers you for a mess for the session. */
+    register: (choice: MessChoice) => hostel<unknown>("POST", "/registration/register", choice, roll),
+  };
+}
+
+export const mess = messFor();
 
 export const MEALS = [
   { value: "Veg", title: "Vegetarian" },
@@ -230,7 +255,7 @@ const HALL_ORDER: Record<string, number> = { UDH: 0, LDH: 1 };
 /** Deterministic alphabetical mess and dining hall ordering (Mess A before Mess B, UDH before LDH). */
 export function sortedCapacityRows(capacity: Capacity): { mess: string; hall: string; stats: HallCapacity }[] {
   const rows: { mess: string; hall: string; stats: HallCapacity }[] = [];
-  for (const m of Object.keys(capacity.messes).sort((a, b) => a.localeCompare(b))) {
+  for (const m of Object.keys(capacity.messes ?? {}).sort((a, b) => a.localeCompare(b))) {
     const halls = capacity.messes[m] ?? {};
     for (const h of Object.keys(halls).sort(
       (a, b) => (HALL_ORDER[a] ?? 99) - (HALL_ORDER[b] ?? 99) || a.localeCompare(b),

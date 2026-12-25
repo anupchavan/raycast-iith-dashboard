@@ -7,14 +7,24 @@ import {
   LaunchType,
   List,
   PopToRootType,
+  Toast,
   confirmAlert,
   getPreferenceValues,
   launchCommand,
   openExtensionPreferences,
   showHUD,
+  showToast,
 } from "@raycast/api";
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { Profile, clearSession, getProfile, logOut, onProfileChange, restoreProfile } from "../lib/session";
+import {
+  Profile,
+  clearSession,
+  getProfile,
+  logOut,
+  onProfileChange,
+  profileMatchesEmail,
+  restoreProfile,
+} from "../lib/session";
 import { OtpForm } from "./OtpForm";
 
 let lastProfile: Profile | undefined;
@@ -22,7 +32,7 @@ let lastProfile: Profile | undefined;
 /**
  * Who is logged in. Pushed views aren't rendered inside <Authenticated>, so once the session ends
  * keep returning the last profile instead of throwing during render. Their next request fails with
- * AuthError, and showError pops back to the root, which shows the OTP form.
+ * AuthError, and showError clears the session so the root view shows the OTP form.
  */
 export function useProfile(): Profile {
   const profile = getProfile() ?? lastProfile;
@@ -34,6 +44,12 @@ export function useProfile(): Profile {
 function instituteEmail(raw: string | undefined): string | undefined {
   const e = (raw ?? "").trim().toLowerCase();
   return /^[^@\s]+@([a-z0-9-]+\.)*iith\.ac\.in$/.test(e) ? e : undefined;
+}
+
+function clearMismatchedSession() {
+  return clearSession().then(() =>
+    launchCommand({ name: "next-class", type: LaunchType.Background }).catch(() => undefined),
+  );
 }
 
 /**
@@ -59,9 +75,9 @@ export function Authenticated({ children }: { children: ReactNode }) {
   }, []);
 
   // The email preference changed: the stored login belongs to a different account.
-  const mismatch = !!profile && !!email && profile.email.toLowerCase() !== email;
+  const mismatch = !!profile && !!email && !profileMatchesEmail(profile, email);
   useEffect(() => {
-    if (mismatch) void clearSession();
+    if (mismatch) void clearMismatchedSession();
   }, [mismatch]);
 
   if (!email) {
@@ -80,18 +96,20 @@ export function Authenticated({ children }: { children: ReactNode }) {
       </List>
     );
   }
-  if (checking) return <List isLoading />;
-  if (!profile || mismatch) return <OtpForm email={email} onLoggedIn={() => setProfile(getProfile())} />;
+  if (checking || mismatch) return <List isLoading />;
+  if (!profile) return <OtpForm email={email} onLoggedIn={() => setProfile(getProfile())} />;
   return <>{children}</>;
 }
 
 export function LogOutAction() {
+  const busy = useRef(false);
   return (
     <Action
       title="Log out"
       icon={Icon.Logout}
       style={Action.Style.Destructive}
       onAction={async () => {
+        if (busy.current) return;
         const ok = await confirmAlert({
           title: "Log Out of Disha?",
           message: "Your saved session and cached data will be cleared. You'll need a new OTP to log in again.",
@@ -99,15 +117,22 @@ export function LogOutAction() {
           primaryAction: { title: "Log Out", style: Alert.ActionStyle.Destructive },
         });
         if (!ok) return;
-        // Finish clearing storage/caches and revoking the token before Raycast unloads the command,
-        // without notifying listeners (which would mount OtpForm and immediately request a new OTP).
-        const { revokedRemotely } = await logOut({ silent: true });
-        // Immediately clear Next Class menu bar and its Root Search subtitle from the wiped cache.
-        await launchCommand({ name: "next-class", type: LaunchType.Background }).catch(() => undefined);
-        await showHUD(revokedRemotely ? "Logged out of Disha" : "Logged out locally (couldn't reach Disha)", {
-          clearRootSearch: true,
-          popToRootType: PopToRootType.Immediate,
-        });
+        busy.current = true;
+        const toast = await showToast({ style: Toast.Style.Animated, title: "Logging out…" });
+        try {
+          // Finish clearing storage/caches and revoking the token before Raycast unloads the command,
+          // without notifying listeners (which would mount OtpForm and immediately request a new OTP).
+          const { revokedRemotely } = await logOut({ silent: true });
+          // Immediately clear Next Class menu bar and its Root Search subtitle from the wiped cache.
+          await launchCommand({ name: "next-class", type: LaunchType.Background }).catch(() => undefined);
+          await toast.hide();
+          await showHUD(revokedRemotely ? "Logged out of Disha" : "Logged out locally (couldn't reach Disha)", {
+            clearRootSearch: true,
+            popToRootType: PopToRootType.Immediate,
+          });
+        } finally {
+          busy.current = false;
+        }
       }}
     />
   );

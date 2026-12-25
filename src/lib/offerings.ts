@@ -121,7 +121,15 @@ async function fetchBaskets(roll: string, period: string): Promise<Basket[]> {
     throw new DishaError(`Disha returned an error (${res.status}).`, res.status);
   }
 
-  const baskets = await parseBasketsStream(res.body);
+  let baskets: Basket[];
+  try {
+    baskets = await parseBasketsStream(res.body);
+  } catch (e) {
+    await res.body.cancel().catch(() => undefined);
+    if (e instanceof DishaError) throw e;
+    const timedOut = e instanceof Error && e.name === "TimeoutError";
+    throw new DishaError(timedOut ? "Disha took too long to respond." : "Couldn't reach Disha. Check your internet.");
+  }
   // The response may finish after logout has cleared the cache.
   if (getProfile()?.roll === roll) cache.set(key(roll, period), JSON.stringify(baskets));
   return baskets;

@@ -1,6 +1,6 @@
 import { Cache } from "@raycast/api";
 import { academicCalendar } from "./academic-calendar";
-import { courseName, fromIst, inSegment, istParts, roomName, segmentsOverlap } from "./format";
+import { courseCategory, courseName, fromIst, inSegment, istParts, roomName, segmentsOverlap } from "./format";
 import { hasStarted, periodRange } from "./periods";
 import { MyCourse, Offering, TimetableItem } from "./types";
 
@@ -73,7 +73,7 @@ export function classes(items: TimetableItem[], courses: MyCourse[] = [], period
         code: it.course_code,
         name: courseName(it.course_name),
         room: roomName(it.venue ?? it.location),
-        type: course?.elective_type,
+        type: courseCategory(course),
         segments: it.segment_code,
         offeringId: it.offering_id,
       });
@@ -209,6 +209,22 @@ export function istDayOffset(now: IndiaClock, daysAhead: number): Date {
 export function isRunning(period: string, now = Date.now()): boolean {
   const r = periodRange(period);
   return !!r && r.start.getTime() <= now && now <= r.end.getTime();
+}
+
+/** First and last teaching instants of a period (from the academic calendar when known, else periodRange). */
+export function teachingRange(period: string): { start: Date; end: Date } | undefined {
+  const calendar = academicCalendar(period);
+  if (calendar && calendar.segments.length > 0) {
+    const first = calendar.segments[0].start.split("-").map(Number);
+    const last = calendar.segments[calendar.segments.length - 1].end.split("-").map(Number);
+    if (first.length === 3 && last.length === 3) {
+      return {
+        start: fromIst(first[0], first[1], first[2], 0, 0, 0),
+        end: fromIst(last[0], last[1], last[2], 23, 59, 59),
+      };
+    }
+  }
+  return periodRange(period);
 }
 
 export function toMinutes(hhmm: string): number {

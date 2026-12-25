@@ -24,6 +24,7 @@ import {
   readMessMenuCache,
   resolveDiningHall,
 } from "../lib/mess-menu";
+import { isCurrentAccountCached } from "../lib/session";
 import { nowInIndia } from "../lib/timetable";
 
 // Public mess menu widget: no background interval, renders immediately from Cache, and fetches at
@@ -63,7 +64,9 @@ export default function MessMenuWidget() {
   const now = nowInIndia();
   const todayKey = istDayKey(now);
   const cached = readMessMenuCache();
-  const hall = resolveDiningHall(diningHall);
+  const effectivePref =
+    diningHall === "UDH" || diningHall === "LDH" ? diningHall : isCurrentAccountCached() ? diningHall : "UDH";
+  const hall = resolveDiningHall(effectivePref);
   const active = currentOrNextMeal(now);
 
   const { data, error, isLoading } = useCachedPromise(loadDailyMessMenu, [todayKey, refreshNonce], {
@@ -125,16 +128,23 @@ export default function MessMenuWidget() {
           subtitle={mealLabel}
         />
       ) : null}
-      {visibleDishes.map((dish) => (
-        <Widget.List.Item
-          key={dish.key}
-          // A bullet in the meal icon's slot, so each dish starts under the meal name.
-          icon={icons.dish}
-          // The card is narrow: drop the bracketed note and cut at a word; Open Mess Menu has the full name.
-          title={fitText(dish.name.replace(/\s*\([^)]*\)/g, ""), 28)}
-          accessories={dish.additional ? [{ text: dish.price ?? "Extra", tooltip: extraTooltip(dish) }] : undefined}
-        />
-      ))}
+      {visibleDishes.map((dish) => {
+        const compact =
+          dish.name
+            .replace(/\s*\([^)]*\)/g, " ")
+            .replace(/\s+/g, " ")
+            .trim() || dish.name;
+        return (
+          <Widget.List.Item
+            key={dish.key}
+            // A bullet in the meal icon's slot, so each dish starts under the meal name.
+            icon={icons.dish}
+            // The card is narrow: drop the bracketed note and cut at a word; Open Mess Menu has the full name.
+            title={fitText(compact, 28)}
+            accessories={dish.additional ? [{ text: dish.price ?? "Extra", tooltip: extraTooltip(dish) }] : undefined}
+          />
+        );
+      })}
     </Widget.List>
   );
 }

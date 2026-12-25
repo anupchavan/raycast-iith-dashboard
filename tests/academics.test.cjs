@@ -37,6 +37,7 @@ function academics() {
       ...require("../src/lib/api.ts"),
       ...require("../src/lib/grades.ts"),
       ...require("../src/lib/degree.ts"),
+      ...require("../src/lib/periods.ts"),
       ...require("../src/lib/academic-calendar.ts"),
       ...require("../src/lib/ics.ts"),
     };
@@ -47,11 +48,14 @@ function academics() {
   }
 }
 const {
+  suggestedType,
   degreeCredits,
   outlook,
   progress,
   preview,
   schemeFor,
+  bucketOf,
+  semesterNumber,
   AuthError,
   DishaError,
   loadCoursesAndGrades,
@@ -327,6 +331,18 @@ test("degree minimum and independent buckets, classification adjustments, drafts
   );
   const add = { action: "add", course_code: "TEST8", offering_id: "add", basket_id: "Free Elective", credits: 3 };
   const draft = { ...source, pending: [add] };
+  const types = ["Creative Arts", "Departmental Elective", "Free Elective"].map((id) => ({ id, label: id }));
+  assert.equal(suggestedType(plan, source, types, []), "Free Elective");
+  assert.equal(suggestedType(plan, draft, types, []), "Departmental Elective");
+  assert.equal(suggestedType(plan, draft, types, ["add"]), "Free Elective");
+  assert.equal(suggestedType(plan, source, types.slice(0, 2), []), "Departmental Elective");
+  assert.equal(suggestedType(plan, source, [{ id: "FE", label: "Free Elective" }], []), "FE");
+  assert.equal(suggestedType(plan, source, [{ id: "Backlog", label: "Backlog" }], []), undefined);
+  assert.equal(suggestedType(plan, source, [], []), undefined);
+  assert.equal(
+    suggestedType(plan, { ...source, pending: [{ ...add, credits: 1 }] }, types, []),
+    "Departmental Elective",
+  );
   const change = preview(
     plan,
     draft,
@@ -340,6 +356,8 @@ test("degree minimum and independent buckets, classification adjustments, drafts
     { course_code: "REG", offering_id: "reg", period_name: period, elective_type: "Free Elective", credits: 8 },
     { course_code: "DE", period_name: period, elective_type: "Departmental Elective", credits: 6 },
   );
+  assert.equal(suggestedType(plan, source, types, []), "Free Elective");
+  assert.equal(suggestedType(plan, source, types, ["reg"]), "Free Elective");
   const projected = progress(plan, source, now);
   assert.equal(projected.left, 0);
   assert.equal(projected.term, "Jan–Jun 2027");
@@ -405,4 +423,53 @@ test("curriculum defaults match the institute email batch only", () => {
     "cs23@iith.ac.in",
   ])
     assert.equal(schemeFor(email), undefined);
+});
+
+test("null/blank grades never crash, cleared backlogs inherit bucket and drop failed CGPA attempt", () => {
+  const plan = schemeFor("cs23btech00000@iith.ac.in");
+  const courses = [
+    { period_name: "JUL-NOV 2024", course_code: "CS1010", elective_type: "Departmental Core", credits: 3 },
+    { period_name: "JUL-NOV 2025", course_code: "CS1010", elective_type: "Backlog", credits: 3 },
+    { period_name: "JUL-NOV 2025", course_code: "CS2010", elective_type: "Double Degree Core", credits: 3 },
+    { period_name: "JUL-NOV 2025", course_code: "MN1010", elective_type: "Minors", credits: 3 },
+    {
+      period_name: "JAN-JUN 2027",
+      course_code: "AU1010",
+      elective_type: "Free Elective",
+      registration_type: "Audit",
+      credits: 3,
+    },
+  ];
+  const grades = new Map([
+    ["JUL-NOV 2024", { can_view_grades: true, grades: [{ course_code: "CS1010", letter_grade: "FR" }] }],
+    [
+      "JUL-NOV 2025",
+      {
+        can_view_grades: true,
+        grades: [
+          { course_code: "CS1010", letter_grade: "B" },
+          { course_code: "CS2010", letter_grade: "A" },
+          { course_code: "MN1010", letter_grade: "A" },
+          { course_code: "NULL1", letter_grade: null },
+          { course_code: "EMPTY1", letter_grade: "   " },
+        ],
+      },
+    ],
+  ]);
+  const now = Date.parse("2027-02-10");
+  const semesters = buildSemesters(courses, grades, now);
+  const summary = buildAcademicSummary(courses, semesters, now);
+  // Sem 1 SGPA keeps FR (0.00), while CGPA drops the superseded FR and averages CS1010 (B=8) + CS2010 (A=10) = 9.00.
+  assert.equal(semesters.find((s) => s.period === "JUL-NOV 2024").sgpa, 0);
+  assert.equal(summary.cgpa, 9);
+  assert.equal(summary.inProgressCredits, 0);
+  assert.equal(bucketOf("Double Degree Core"), "core");
+  assert.equal(bucketOf("Dept. Core"), "core");
+
+  const deg = progress(plan, { courses, semesters }, now);
+  assert.equal(deg.earned, 6);
+  assert.equal(deg.planned, 0);
+  assert.equal(deg.review.length, 0);
+  assert.equal(semesterNumber("CS23BTECH11001", ["JUL-NOV 2023"], "JAN-APR 2027"), 8);
+  assert.equal(semesterNumber("CS23BTECH11001", ["JUL-NOV 2023"], "JUL-DEC 2026"), 7);
 });

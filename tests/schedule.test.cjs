@@ -132,4 +132,67 @@ test("My Timetable uses undated previews on breaks and dates on teaching days", 
   assert.equal(active[0].title, "Today");
   assert.equal(active[0].isToday, true);
   assert.match(active[0].subtitle, /Oct 26/);
+  // Across a segment-pair boundary, passing full `everything` preserves newly-starting segment 3–4 classes.
+  const seg12 = { ...monday, segments: "12", code: "OLD" };
+  const seg34 = { ...monday, segments: "34", code: "NEW" };
+  const boundary = build([seg12], true, week.period, clock("2026-08-28T20:00"), [seg12, seg34]);
+  assert.equal(boundary[0].list[0].code, "NEW");
+});
+
+test("cached upcoming deadlines activate close timers when open time passes and countdown avoids 60m/24h", () => {
+  const opens = "2027-01-10T10:00:00+05:30";
+  const closes = "2027-01-12T17:00:00+05:30";
+  const afterOpen = Date.parse("2027-01-11T12:00:00+05:30");
+  const items = cache.upcomingDeadlines(
+    {
+      registration: [
+        {
+          period: "JAN-JUN 2027",
+          listedOpen: true,
+          windows: [
+            {
+              segment_code: "16",
+              registration_open: false,
+              registration_opens_at: opens,
+              registration_closes_at: closes,
+            },
+          ],
+        },
+        { period: "JUL-NOV 2025", listedOpen: true, windows: [] },
+      ],
+      feedback: {
+        period: "JAN-JUN 2027",
+        items: [
+          {
+            offeringId: "1",
+            courseCode: "CS1000",
+            feedbackOpen: false,
+            opensAt: opens,
+            closesAt: closes,
+            mandatory: true,
+            canFill: false,
+            submitted: false,
+          },
+        ],
+      },
+    },
+    afterOpen,
+  );
+  assert.deepEqual(
+    items.map((i) => i.title),
+    ["Course Feedback Closes", "Registration Closes"],
+  );
+  // countdownShort never emits "60m" or "24h"
+  const base = Date.parse("2027-01-10T10:00:00Z");
+  assert.equal(cache.countdownShort(new Date(base + 59 * 60_000 + 30_000).toISOString(), base), "1h");
+  assert.equal(cache.countdownShort(new Date(base + 23 * 3_600_000 + 30 * 60_000).toISOString(), base), "1d");
+  // activeWindowSummary ignores expired registration_closes_at
+  assert.equal(
+    windows.activeWindowSummary(
+      [{ segment_code: "16", registration_open: true, registration_closes_at: "2026-01-01T00:00:00Z" }],
+      afterOpen,
+    ),
+    "Registration open",
+  );
+  assert.equal(windows.groupSegmentWindows([{ segment_code: "33" }], afterOpen)[0].segmentsLabel, "Segment 3");
 });

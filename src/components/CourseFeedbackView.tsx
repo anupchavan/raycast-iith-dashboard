@@ -1,11 +1,12 @@
 import { Action, ActionPanel, Icon, List } from "@raycast/api";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { web } from "../lib/api";
+import { courseType } from "../lib/course-type";
 import { errorMessage } from "../lib/errors";
 import { cleanInstructorName, courseName, dateAccessory, formatShortDate, plural, toDate } from "../lib/format";
 import { useDisha } from "../lib/hooks";
 import { currentOrLast, periodTitle, sortPeriods } from "../lib/periods";
-import { api } from "../lib/session";
+import { api, getProfile } from "../lib/session";
 import { saveFeedbackDeadlines } from "../lib/deadlines-cache";
 import { FeedbackItem } from "../lib/types";
 import { icons } from "../lib/icons";
@@ -35,7 +36,7 @@ function groupFeedback(items: FeedbackItem[]): { title: string; items: FeedbackI
   // Disha only knows about forms filled through Disha, so a closed unsubmitted form is "no record", not "missed".
   const noRecord = items
     .filter((i) => !i.submitted && !i.feedback_open && !opensLater(i))
-    .sort(by((i) => -closesAt(i)));
+    .sort(by((i) => -(toDate(i.feedback_closes_at)?.getTime() ?? 0)));
   return [
     { title: "Open", items: open },
     { title: "Upcoming", items: upcoming },
@@ -106,11 +107,14 @@ export function CourseFeedbackView(props: { initialPeriod?: string; navigationTi
   const pending = useDisha((r: string, p: string) => api(r).feedbackPending(p), [roll, period], {
     execute: !!period,
     failureTitle: "Unable to load course feedback",
-    onData: (res) => {
-      if (res.period_name === defaultPeriod) saveFeedbackDeadlines(res.period_name, res.items);
-    },
   });
+  useEffect(() => {
+    if (pending.data && defaultPeriod && pending.data.period_name === defaultPeriod && getProfile()?.roll === roll) {
+      saveFeedbackDeadlines(pending.data.period_name, pending.data.items);
+    }
+  }, [pending.data, defaultPeriod, roll]);
   const items = pending.data?.period_name === period ? pending.data.items : [];
+  const hasLoadedPeriod = (period === "" && periodsQuery.data !== undefined) || pending.data?.period_name === period;
 
   // keepPreviousData leaves the last semester's data in place, so judge failure by the period asked for.
   const loadFailed =
@@ -158,11 +162,13 @@ export function CourseFeedbackView(props: { initialPeriod?: string; navigationTi
         />
       )}
 
-      {!loadFailed && pending.data?.period_name === period && items.length === 0 && (
+      {!loadFailed && hasLoadedPeriod && items.length === 0 && (
         <List.EmptyView
           icon={Icon.SpeechBubble}
           title="No Feedback Forms"
-          description={`Disha has no feedback forms for ${periodTitle(period)}.`}
+          description={
+            period ? `Disha has no feedback forms for ${periodTitle(period)}.` : "Disha has no feedback forms yet."
+          }
           actions={
             <ActionPanel>
               <Action.OpenInBrowser url={web.feedback} />
@@ -204,6 +210,8 @@ export function CourseFeedbackView(props: { initialPeriod?: string; navigationTi
                           <CourseDetailScreen
                             fallbackCode={i.course_code}
                             fallbackName={courseName(i.course_name)}
+                            fallbackType={courseType(i.course_type).label}
+                            fallbackInstructors={names}
                             note={feedbackNote(i, names)}
                             portalUrl={web.feedback}
                             actions={canFill(i) ? fillAction(i) : undefined}

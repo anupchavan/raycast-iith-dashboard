@@ -74,7 +74,9 @@ function isMenu(value: unknown): value is MessMenuPayload {
         ([meal, items]) =>
           /^(Breakfast|Lunch|Snacks|Dinner)$/i.test(meal) &&
           Array.isArray(items) &&
-          items.every((item) => typeof item === "string"),
+          items.length > 0 &&
+          items.every((item) => typeof item === "string") &&
+          items.some((item) => item.trim().length > 0),
       );
     });
   });
@@ -224,17 +226,18 @@ function stripTrailingParen(text: string): string {
   return stripped || text;
 }
 
-const LOWER_WORDS = new Set(["and", "with", "of", "in", "on", "or", "ml", "g", "gm", "kg", "pc", "pcs"]);
+const LOWER_WORDS = new Set(["and", "with", "of", "in", "on", "or", "ml", "g", "gm", "gms", "kg", "pc", "pcs"]);
+const ACRONYMS = new Set(["BBQ", "UDH", "LDH", "IITH"]);
 
 /** Title Case for a dish name, keeping units, short joining words and acronyms such as "BBQ" as they are. */
 export function dishDisplayCase(text: string): string {
-  let first = true;
-  return text.replace(/[A-Za-z][A-Za-z']*/g, (word) => {
+  const hasLower = /[a-z]/.test(text);
+  return text.replace(/[A-Za-z][A-Za-z']*/g, (word, offset: number) => {
     const lower = word.toLowerCase();
-    const wasFirst = first;
-    first = false;
-    if (word.length > 1 && word.length <= 4 && word === word.toUpperCase()) return word;
-    if (!wasFirst && LOWER_WORDS.has(lower)) return lower;
+    const isStart = offset === 0;
+    if (!isStart && LOWER_WORDS.has(lower)) return lower;
+    if (ACRONYMS.has(word.toUpperCase())) return word.toUpperCase();
+    if (hasLower && word.length > 1 && word.length <= 4 && word === word.toUpperCase()) return word;
     return lower.charAt(0).toUpperCase() + lower.slice(1);
   });
 }
@@ -244,7 +247,7 @@ function parseDishText(
   additional: boolean,
 ): { name: string; fullName: string; price?: string } | undefined {
   const cleaned = dishDisplayCase(raw.replace(/\s+/g, " ").trim());
-  if (!cleaned || /^(-+|none|n\/a|nil)$/i.test(cleaned)) return undefined;
+  if (!cleaned || /^(-+|none|n\/a|nil|item\s*\d+)$/i.test(cleaned)) return undefined;
 
   let fullName = cleaned;
   let price: string | undefined;
@@ -327,10 +330,14 @@ function pickMainDish(candidates: ParsedDish[]): ParsedDish | undefined {
   let best: ParsedDish | undefined;
   let bestRank = Number.MAX_SAFE_INTEGER;
   for (const dish of candidates) {
-    const match = matchDishImage(dish.fullName);
-    if (match && !match.isDrink && match.rank < bestRank) {
+    // Match against the concise dish name (parenthetical stripped) so "(add-on for biryani)" doesn't beat Biryani.
+    const match = matchDishImage(dish.name);
+    if (!match || match.isDrink) continue;
+    const demote = /\b(boiled|mix\s+dal)\b/i.test(dish.name) ? 100 : 0;
+    const rank = match.rank + demote;
+    if (rank < bestRank) {
       best = dish;
-      bestRank = match.rank;
+      bestRank = rank;
     }
   }
   return best ?? candidates[0];

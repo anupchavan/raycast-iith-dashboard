@@ -50,11 +50,15 @@ export function fromIst(year: number, month: number, day: number, hour = 0, minu
 
 /** "14:30" -> "2:30 PM" (12h, no-break space so the time never wraps) or "14:30" (24h). */
 export function clock(hhmm: string, format: TimeFormat = getTimeFormat()): string {
-  const [h, m] = hhmm.split(":").map(Number);
-  if (!Number.isFinite(h) || !Number.isFinite(m)) return hhmm;
+  const match = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(hhmm.trim());
+  if (!match) return hhmm;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 24 || m < 0 || m > 59 || (h === 24 && m > 0)) return hhmm;
   const mm = String(m).padStart(2, "0");
   if (format === "24h") return `${String(h).padStart(2, "0")}:${mm}`;
-  return `${h % 12 || 12}:${mm}\u00a0${h < 12 ? "AM" : "PM"}`;
+  const h24 = h % 24;
+  return `${h24 % 12 || 12}:${mm}\u00a0${h24 < 12 ? "AM" : "PM"}`;
 }
 
 /** "Dec 6, 2026 at 11:59 PM" (12h) or "Dec 6, 2026 at 23:59" (24h) in India time. */
@@ -139,6 +143,26 @@ export function cleanInstructorName(name: string | null | undefined): string | u
   return s;
 }
 
+/** Deduplicated cleaned instructor names across Disha's three instructor fields. */
+export function courseInstructors(
+  c:
+    | { instructor_name?: string | null; coordinator_name?: string | null; faculty_name?: string | null }
+    | null
+    | undefined,
+): string[] {
+  if (!c) return [];
+  return [
+    ...new Set([c.instructor_name, c.coordinator_name, c.faculty_name].map(cleanInstructorName).filter(Boolean)),
+  ] as string[];
+}
+
+/** Course category label across Disha's elective_type and registration_classification fields. */
+export function courseCategory(
+  c: { elective_type?: string | null; registration_classification?: string | null } | null | undefined,
+): string {
+  return c?.elective_type?.trim() || c?.registration_classification?.trim() || "";
+}
+
 /** "CSE-LH-01 (Capacity - 70)" -> "CSE-LH-01". */
 export function roomName(location: string | null | undefined): string | undefined {
   const room = (location ?? "").replace(/\s*\(Capacity[^)]*\)/i, "").trim();
@@ -164,6 +188,7 @@ const DEPARTMENTS: Record<string, string> = {
   EP: "Physics",
   LA: "Liberal Arts",
   MA: "Mathematics",
+  MAE: "Mechanical and Aerospace Engineering",
   ME: "Mechanical and Aerospace Engineering",
   ID: "Interdisciplinary",
   MS: "Materials Science and Metallurgical Engineering",
@@ -171,7 +196,8 @@ const DEPARTMENTS: Record<string, string> = {
 
 /** "AE" -> "Mechanical and Aerospace Engineering"; codes we don't know stay as they are. */
 export function departmentTitle(code: string): string {
-  return DEPARTMENTS[code.toUpperCase()] ?? code;
+  const key = code.toUpperCase();
+  return Object.hasOwn(DEPARTMENTS, key) ? DEPARTMENTS[key] : code;
 }
 
 /**
@@ -218,6 +244,7 @@ export function segmentsOverlap(a: string | null | undefined, b: string | null |
 
 /** Format minutes as compact human duration ("15m", "1h 20m", "2h"). */
 export function formatMinutes(totalMinutes: number): string {
+  if (!Number.isFinite(totalMinutes)) return "0m";
   const m = Math.max(0, Math.round(totalMinutes));
   if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);

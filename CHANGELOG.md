@@ -1,5 +1,27 @@
 # Dashboard Changelog
 
+## [1.3.0 — Hostel & Mess Fees and reliability fixes] - 2026-12-25
+
+### Hostel & Mess Fees
+
+- Added **Hostel & Mess Fees** to check semester fee breakdowns, outstanding balances, and hostel/mess transaction history, with quick links to open Pulse payment and receipt pages in your browser.
+- Past receipts remain available even when current billing is closed.
+
+### Course registration and Degree Progress
+
+- **Add Course** now preselects the eligible course type where you have the most remaining credits left (falling back to the largest gap in earned credits).
+- Search registered courses in **Register for Courses** by instructor, slot, room, or course type.
+- Fixed a stuck validation error and false credit preview on the **Add Course** form while course types load, popped course details after dropping/discarding/submitting, and made conflict replacement fall back when `/timetable` is unavailable.
+- Fixed **Degree Progress** handling for cleared backlog retakes, Double Degree Core, Audit courses, opaque draft basket IDs, and **Courses & Grades** shortcuts (`⌘Y`, `⌘R`, `⌘O`) on the Degree Progress row.
+
+### Timetable, dining, widgets and sign-in
+
+- **My Timetable** now searches full (untruncated) course names, all instructors, and slots, keeps newly-starting courses visible across segment-pair boundaries, and stops snapping selection back on minute ticks.
+- **Mess Menu** fixes Sunday Dinner ordering (`Chicken/Paneer Dum Biryani` over `Mirch Ka Salan`), filters Saturday placeholder rows (`Item 1`/`Item 2`), fixes dish capitalization and photos (including `Fried Idli`, `Masala Tea`, `Moong Dal Halwa`, `Raita`, `Fish Gravy`), shows full parenthetical dish descriptions, and moves the hall-switch shortcut from `⌘H` to `⌘⇧H`.
+- **Deadlines** widget now transitions automatically to closing timers when cached upcoming windows open, and **Next Class** handles breaks and empty bus responses cleanly.
+- Fixed sign-in and session bugs: expired sessions return to the inline OTP form without closing the command to Root Search, invalid OTP 401s show Disha's message, subdomain emails no longer loop on login, expired OTP resends recover automatically, and account switches isolate cached widgets, menu bar, and hostel sessions.
+- Improved Windows compatibility for ICS calendar export and cross-process token-refresh file locks, plus fixed macOS Calendar export cold-load defaults and same-day ranges.
+
 ## [1.2.1 — Registration conflicts] - 2026-12-25
 
 - If Disha rejects a course because of a timetable conflict, Dashboard shows the occupied slot and any overlapping courses it can identify.

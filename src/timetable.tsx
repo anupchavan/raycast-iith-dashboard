@@ -13,17 +13,20 @@ import { web } from "./lib/api";
 import { errorMessage } from "./lib/errors";
 import {
   IST,
-  cleanInstructorName,
   clock,
+  courseCategory,
+  courseInstructors,
   courseName,
   fitText,
   formatMinutes,
   plural,
+  roomName,
   segmentsText,
+  slotName,
 } from "./lib/format";
 import { useDisha } from "./lib/hooks";
 import { periodTitle, semesterNumber, sortPeriods, timetablePeriod } from "./lib/periods";
-import { api } from "./lib/session";
+import { api, getProfile } from "./lib/session";
 import {
   ClassMeeting,
   DAYS,
@@ -84,12 +87,14 @@ function buildSections(
   running: boolean,
   period: string,
   now: ReturnType<typeof nowInIndia>,
+  everything: ClassMeeting[] = all,
 ): DaySection[] {
   const order = running ? Array.from({ length: 7 }, (_, i) => (now.day + i) % 7) : [0, 1, 2, 3, 4, 5, 6];
   const out = order
     .map((day, i) => {
       const date = istDayOffset(now, i);
-      const list = running ? meetingsOnDay({ period, meetings: all }, now, i) : all.filter((c) => c.day === day);
+      // Use the full segment set on dated days so crossing a segment-pair boundary still shows newly-starting courses.
+      const list = running ? meetingsOnDay({ period, meetings: everything }, now, i) : all.filter((c) => c.day === day);
       const dateLabel = date.toLocaleDateString("en-US", { timeZone: IST, month: "short", day: "numeric" });
       return {
         key: DAYS[day],
@@ -102,7 +107,7 @@ function buildSections(
     .filter((s) => s.list.length > 0);
 
   // A break or a semester with no teaching days left can still be browsed as a weekly preview.
-  if (running && !out.length && all.length) return buildSections(all, false, period, now);
+  if (running && !out.length && all.length) return buildSections(all, false, period, now, everything);
   if (!running && out.length > 0 && period) {
     out[0] = { ...out[0], subtitle: periodTitle(period) };
   }
@@ -154,12 +159,12 @@ function Timetable() {
   const semester = semesterNumber(roll, periods, period);
   const weekSnapshot = JSON.stringify({ period, meetings: everything, semester });
   useEffect(() => {
-    if (table.data?.period_name === usual && period === usual) {
+    if (table.data?.period_name === usual && period === usual && getProfile()?.roll === roll) {
       saveWeek({ period, meetings: everything, semester });
       // Refresh Next Class menu bar from cache if active; ignore if disabled or never activated.
       void launchCommand({ name: "next-class", type: LaunchType.Background }).catch(() => undefined);
     }
-  }, [weekSnapshot, period, usual, table.data?.period_name]);
+  }, [weekSnapshot, period, usual, table.data?.period_name, roll]);
 
   const refreshAll = () => {
     courses.revalidate();
@@ -203,20 +208,28 @@ function Timetable() {
   );
 
   const loadError = courses.error ?? table.error;
-  const hasLoadedPeriod = table.data?.period_name === period;
-  const daySections = buildSections(all, running, period, now);
+  const hasLoadedPeriod = (period === "" && courses.data !== undefined) || table.data?.period_name === period;
+  const daySections = buildSections(all, running, period, now, everything);
   const next = daySections.find((s) => s.isToday)?.list.find((c) => c.start > now.time);
   const totalRendered = daySections.length + unscheduled.length;
-  // Open on the class happening now or the next one, never on one that has already ended.
+  // Open on the class happening now or the next one, without snapping back once the user navigates.
   const meetingKey = (c: { code: string; day: number | string; start: number | string }) =>
     `${c.code}-${c.day}-${c.start}`;
   const focus = daySections.flatMap((s) => s.list.filter((c) => !s.isToday || c.end > now.time)).at(0);
+  const focusKey = focus ? meetingKey(focus) : undefined;
+  const [userMoved, setUserMoved] = useState(false);
+  useEffect(() => {
+    setUserMoved(false);
+  }, [period, segment]);
 
   return (
     <List
       isLoading={courses.isLoading || table.isLoading}
-      searchBarPlaceholder="Search classes, codes, or rooms"
-      selectedItemId={focus ? meetingKey(focus) : undefined}
+      searchBarPlaceholder="Search classes, codes, rooms, or instructors"
+      selectedItemId={!userMoved ? focusKey : undefined}
+      onSelectionChange={(id) => {
+        if (id && id !== focusKey) setUserMoved(true);
+      }}
       filtering={{ keepSectionOrder: true }}
       actions={
         <ActionPanel>
@@ -261,7 +274,9 @@ function Timetable() {
           description={
             active
               ? `No classes run in ${active.title.toLowerCase()} of ${periodTitle(period)}.`
-              : `Disha has no timetable for ${periodTitle(period)}.`
+              : period
+                ? `Disha has no timetable for ${periodTitle(period)}.`
+                : "Disha has no registered courses yet."
           }
           actions={
             <ActionPanel>
@@ -280,11 +295,11 @@ function Timetable() {
             const over = s.isToday && c.end <= now.time;
             const isNext = c === next && s.isToday;
             const matched = findCourse(c.code, c.offeringId);
-            const instructor = cleanInstructorName(
-              matched?.instructor_name ?? matched?.coordinator_name ?? matched?.faculty_name,
-            );
+            const instructors = courseInstructors(matched);
+            const instructor = instructors.join(", ") || undefined;
+            const slot = slotName(matched?.slot);
 
-            const kind = matched ? courseType(matched.elective_type) : undefined;
+            const kind = matched ? courseType(courseCategory(matched)) : undefined;
             const family = kind?.family;
             const statusIcon: List.Item.Props["icon"] = {
               value: typeCircle(family, over),
@@ -300,7 +315,15 @@ function Timetable() {
                 icon={statusIcon}
                 title={{ value: fitText(c.name, 30), tooltip: c.name }}
                 subtitle={`${clock(c.start)} – ${clock(c.end)}`}
-                keywords={[c.code, ...(c.room ? [c.room] : []), ...(instructor ? [instructor] : []), s.key]}
+                keywords={[
+                  c.code,
+                  c.name,
+                  ...(c.room ? [c.room] : []),
+                  ...instructors,
+                  ...(slot ? [slot] : []),
+                  s.key,
+                  ...(s.title !== s.key ? [s.title] : []),
+                ]}
                 accessories={[
                   isNext
                     ? {
@@ -360,15 +383,26 @@ function Timetable() {
           {unscheduled.map((it) => {
             const matched = findCourse(it.course_code, it.offering_id);
             const title = courseName(it.course_name);
-            const instructor = cleanInstructorName(
-              matched?.instructor_name ?? matched?.coordinator_name ?? matched?.faculty_name,
-            );
+            const instructors = courseInstructors(matched);
+            const instructor = instructors.join(", ") || undefined;
+            const room = roomName(it.venue ?? it.location);
+            const kind = matched ? courseType(courseCategory(matched)) : undefined;
             return (
               <List.Item
                 key={it.offering_id ?? it.course_code}
+                icon={
+                  kind?.family
+                    ? { value: typeCircle(kind.family, false), tooltip: kind.family }
+                    : typeCircle(undefined, false)
+                }
                 title={title}
-                // Timed rows put the class time here; these have none, and the section already says so.
-                keywords={[it.course_code, ...(instructor ? [instructor] : [])]}
+                subtitle={it.course_code}
+                keywords={[it.course_code, ...(room ? [room] : []), ...instructors]}
+                accessories={[
+                  typeTag(kind?.label),
+                  partialSpans ? { text: fullSegments(it.segment_code) } : { text: "" },
+                  { icon: icons.room, text: room || "–", tooltip: room ? `Room: ${room}` : "No Room Listed" },
+                ]}
                 actions={
                   <ActionPanel title={`${it.course_code} · ${title}`}>
                     <Action.Push
@@ -379,12 +413,19 @@ function Timetable() {
                           course={matched}
                           fallbackCode={it.course_code}
                           fallbackName={title}
+                          fallbackRoom={room}
                           portalUrl={web.timetable}
                         />
                       }
                     />
                     <CopyCourseCodeAction code={it.course_code} />
-                    <CopyCourseActions code={it.course_code} name={title} instructor={instructor} omitCode />
+                    <CopyCourseActions
+                      code={it.course_code}
+                      name={title}
+                      room={room}
+                      instructor={instructor}
+                      omitCode
+                    />
                     {scheduleActions}
                     <CommonActions url={web.timetable} onRefresh={refreshAll} />
                   </ActionPanel>

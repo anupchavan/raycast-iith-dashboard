@@ -67,7 +67,7 @@ export function describeWindow(w: Windows, now = Date.now()): { status: string; 
       if (s.addOpen && s.dropOpen) {
         const parts: string[] = [];
         if (s.addClosesAt) parts.push(`Add closes ${formatDateTime(s.addClosesAt)}`);
-        if (s.dropClosesAt && s.dropClosesAt !== s.addClosesAt)
+        if (s.dropClosesAt && Date.parse(s.dropClosesAt) !== Date.parse(s.addClosesAt ?? ""))
           parts.push(`Drop closes ${formatDateTime(s.dropClosesAt)}`);
         return { status: "Add & Drop Open", detail: parts.join(" · ") || undefined, open: true };
       }
@@ -118,7 +118,8 @@ export function groupSegmentWindows(windows: SegmentWindow[], now = Date.now()):
   }
   return [...map.entries()].map(([key, { codes, window }]) => {
     const labels = [...new Set(codes.map((c) => segmentsText(c) ?? c))];
-    const segmentsLabel = labels.length === 1 ? `Segments ${labels[0]}` : `Segments ${labels.join(", ")}`;
+    const prefix = labels.length === 1 && !labels[0].includes("–") ? "Segment" : "Segments";
+    const segmentsLabel = `${prefix} ${labels.join(", ")}`;
     return { key, segmentsLabel, window, state: describeWindow(window, now) };
   });
 }
@@ -130,7 +131,7 @@ export function activeWindowSummary(windows: SegmentWindow[], now = Date.now()):
   if (regOpen.length) {
     const soonest = regOpen
       .map((w) => w.registration_closes_at)
-      .filter((x): x is string => !!x && Number.isFinite(Date.parse(x)))
+      .filter((x): x is string => !!x && Date.parse(x) > now)
       .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
     return soonest ? `Closes ${formatDateTime(soonest)}` : "Registration open";
   }

@@ -1,7 +1,7 @@
 import { Cache } from "@raycast/api";
 import { AuthError, DishaError, OffCampusError } from "./api";
 import { courseType, shortType } from "./course-type";
-import { courseName, creditsText } from "./format";
+import { courseCategory, courseName, creditsText } from "./format";
 import { hasEnded, hasStarted, periodTitle, sortPeriods } from "./periods";
 import { api, getProfile } from "./session";
 import { GradesVisibility, MyCourse } from "./types";
@@ -22,8 +22,8 @@ const POINTS: Record<string, number> = {
   F: 0,
 };
 
-export function gradePoint(letter: string): number | undefined {
-  return POINTS[letter.trim().toUpperCase()];
+export function gradePoint(letter?: string | null): number | undefined {
+  return POINTS[(letter ?? "").trim().toUpperCase()];
 }
 
 export type GradedCourse = {
@@ -73,18 +73,21 @@ export function buildSemesters(
   return allPeriods.map((period) => {
     const started = hasStarted(period, now);
     const g = grades.get(period);
-    const inPeriod = courses.filter((c) => c.period_name === period);
-    const graded: GradedCourse[] = (started && g?.can_view_grades ? (g.grades ?? []) : []).map((x) => {
-      const course = inPeriod.find((c) => c.course_code === x.course_code);
-      return {
-        code: x.course_code,
-        name: courseName(x.course_name || course?.course_name) || x.course_code,
-        letter: x.letter_grade,
-        credits: course?.credits,
-        points: gradePoint(x.letter_grade),
-        course,
-      };
-    });
+    const inPeriod = courses.filter((c) => c.period_name?.trim() === period);
+    const graded: GradedCourse[] = (started && g?.can_view_grades ? (g.grades ?? []) : [])
+      .filter((x) => Boolean(x?.letter_grade?.trim()))
+      .map((x) => {
+        const letter = x.letter_grade.trim();
+        const course = inPeriod.find((c) => c.course_code === x.course_code);
+        return {
+          code: x.course_code,
+          name: courseName(x.course_name || course?.course_name) || x.course_code,
+          letter,
+          credits: course?.credits,
+          points: gradePoint(letter),
+          course,
+        };
+      });
     const { credits, gpa } = average(graded);
     const totalCredits = inPeriod.reduce((n, c) => n + (c.credits || 0), 0);
     return {
@@ -109,7 +112,7 @@ export function buildSemesters(
 // Use the same labels as Course Type. Never infer a programme from the course
 // name, department or "Double Degree Core" (a different registration type).
 function separateType(c: GradedCourse): string | undefined {
-  const label = courseType(c.course?.elective_type).label;
+  const label = courseType(courseCategory(c.course)).label;
   if (label && /^double major core$/i.test(label)) return "Double Major Core";
   if (label && /^double major elective$/i.test(label)) return "Double Major Elective";
   return label &&
@@ -124,7 +127,11 @@ export function mainDegree(courses: GradedCourse[]) {
 }
 
 export function cgpa(semesters: Semester[]): { credits: number; cgpa?: number } {
-  const { credits, gpa } = mainDegree(semesters.flatMap((s) => s.courses));
+  const all = semesters.flatMap((s) => s.courses);
+  // When a failed course (F/FR/FS) is cleared in another semester, drop the failed attempt from CGPA.
+  const passed = new Set(all.filter((c) => (c.points ?? 0) > 0).map((c) => c.code));
+  const effective = all.filter((c) => !(c.points === 0 && passed.has(c.code)));
+  const { credits, gpa } = mainDegree(effective);
   return { credits, cgpa: gpa };
 }
 
@@ -305,15 +312,20 @@ export function buildAcademicSummary(courses: MyCourse[], semesters: Semester[],
     for (const gc of s.courses) gradedByKey.set(`${s.period}::${gc.code}`, gc);
   }
   const familyMap = new Map<string, CreditBreakdown>();
+  const seenCourse = new Set<string>();
   for (const c of courses) {
-    const family = courseType(c.elective_type).family;
+    const key = `${c.period_name?.trim() ?? ""}::${c.course_code}`;
+    if (seenCourse.has(key)) continue;
+    seenCourse.add(key);
+    const family = courseType(courseCategory(c)).family;
     const entry = familyMap.get(family) ?? { family, completedCredits: 0, inProgressCredits: 0, courseCount: 0 };
     entry.courseCount += 1;
-    const gc = gradedByKey.get(`${c.period_name}::${c.course_code}`);
+    const gc = gradedByKey.get(key);
+    const isAudit = c.registration_type?.trim().toLowerCase() === "audit";
     // A failed course can affect GPA without earning credit. A missing result is never a pass.
     if (gc && ((gc.points ?? 0) > 0 || gc.letter.trim().toUpperCase() === "S")) {
       entry.completedCredits += c.credits || 0;
-    } else if (!gc && hasStarted(c.period_name, now) && !hasEnded(c.period_name, now)) {
+    } else if (!gc && !isAudit && hasStarted(c.period_name, now) && !hasEnded(c.period_name, now)) {
       entry.inProgressCredits += c.credits || 0;
     }
     familyMap.set(family, entry);

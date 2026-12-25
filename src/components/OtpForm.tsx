@@ -8,10 +8,10 @@ import {
   openExtensionPreferences,
   showToast,
 } from "@raycast/api";
-import { useForm } from "@raycast/utils";
+import { showFailureToast, useForm } from "@raycast/utils";
 import { useEffect, useRef, useState } from "react";
-import { auth, web } from "../lib/api";
-import { showError } from "../lib/errors";
+import { DishaError, OffCampusError, auth, web } from "../lib/api";
+import { errorMessage } from "../lib/errors";
 import { startSession } from "../lib/session";
 
 const CHALLENGE_KEY = "otpChallenge";
@@ -61,7 +61,7 @@ export function OtpForm({ email, onLoggedIn }: { email: string; onLoggedIn: () =
         const toast = await showToast({ style: Toast.Style.Animated, title: "Logging in" });
         try {
           const tokens = await auth.verifyOtp(challenge.id, values.otp.trim());
-          await startSession(tokens);
+          await startSession(tokens, email);
           await LocalStorage.removeItem(CHALLENGE_KEY);
           toast.style = Toast.Style.Success;
           toast.title = "Logged in to Disha";
@@ -69,7 +69,10 @@ export function OtpForm({ email, onLoggedIn }: { email: string; onLoggedIn: () =
         } catch (e) {
           await toast.hide();
           reset({ otp: "" });
-          await showError("Unable to log in", e);
+          await showFailureToast(e, {
+            title: e instanceof OffCampusError ? "Off Campus" : "Unable to log in",
+            message: e instanceof OffCampusError ? e.message : errorMessage(e),
+          });
         }
       });
     },
@@ -79,9 +82,24 @@ export function OtpForm({ email, onLoggedIn }: { email: string; onLoggedIn: () =
     guarded(async () => {
       const toast = await showToast({ style: Toast.Style.Animated, title: "Sending OTP" });
       try {
-        // Never resend a challenge belonging to a previous email preference.
+        // Never resend a challenge belonging to a previous email preference or one that has expired.
         const current = challenge?.email === email ? challenge : undefined;
-        const res = again && current ? await auth.resendOtp(current.id) : await auth.requestOtp(email);
+        const canResend = again && !!current && Date.now() - current.at < REUSE_MS;
+        let res;
+        if (canResend) {
+          try {
+            res = await auth.resendOtp(current.id);
+          } catch (e) {
+            // If the previous challenge expired or was invalidated, fall back to a fresh OTP request.
+            const status = e instanceof DishaError ? e.status : undefined;
+            if (e instanceof OffCampusError || !status || status < 400 || status >= 500 || status === 429) throw e;
+            await LocalStorage.removeItem(CHALLENGE_KEY);
+            setChallenge(undefined);
+            res = await auth.requestOtp(email);
+          }
+        } else {
+          res = await auth.requestOtp(email);
+        }
         const id = res.challenge_id ?? current?.id;
         if (res.otp_required === false || !id) {
           await toast.hide();
@@ -106,7 +124,10 @@ export function OtpForm({ email, onLoggedIn }: { email: string; onLoggedIn: () =
       } catch (e) {
         await toast.hide();
         setFailed(true);
-        await showError("Unable to send OTP", e);
+        await showFailureToast(e, {
+          title: e instanceof OffCampusError ? "Off Campus" : "Unable to send OTP",
+          message: e instanceof OffCampusError ? e.message : errorMessage(e),
+        });
       }
     });
 
@@ -155,8 +176,8 @@ export function OtpForm({ email, onLoggedIn }: { email: string; onLoggedIn: () =
       }
     >
       <Form.Description
-        title={note ? "Log In to Disha" : sent ? "OTP Sent To" : failed ? "OTP Not Sent To" : "Sending OTP To"}
-        text={note ?? (sent ? destination : email)}
+        title={note ? "Log In to Disha" : failed ? "OTP Not Sent To" : sent ? "OTP Sent To" : "Sending OTP To"}
+        text={note ?? (sent && !failed ? destination : email)}
       />
       <Form.TextField title="OTP" placeholder="123456" autoFocus {...itemProps.otp} />
     </Form>

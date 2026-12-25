@@ -77,6 +77,8 @@ async function tryReapStaleLock(lockPath: string, leaseMs: number): Promise<bool
   }
 }
 
+const RETRYABLE_OPEN_CODES = new Set(["EEXIST", "EPERM", "EACCES", "EBUSY"]);
+
 /**
  * Kernel-atomic cross-process mutex built on POSIX O_CREAT|O_EXCL (`open("wx")`).
  * Contains only an ephemeral UUID and expiry timestamp — never credentials or user data.
@@ -96,25 +98,32 @@ export async function acquireFileLock(lockPath: string, opts: FileLockOptions = 
       const fh = await fs.open(lockPath, "wx", 0o600);
       try {
         await fh.writeFile(JSON.stringify({ owner: me, until: Date.now() + leaseMs }), "utf8");
-      } finally {
-        await fh.close();
+      } catch (writeErr) {
+        await fh.close().catch(() => undefined);
+        await fs.unlink(lockPath).catch(() => undefined);
+        throw writeErr;
       }
+      await fh.close();
       return me;
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;
-      if (code !== "EEXIST") throw err;
+      if (!code || !RETRYABLE_OPEN_CODES.has(code)) throw err;
 
-      let stale = false;
-      try {
-        stale = (await inspectStale(lockPath, leaseMs)).stale;
-      } catch {
-        // Lock disappeared while inspecting; retry open immediately.
-        continue;
-      }
+      if (code === "EEXIST") {
+        let stale = false;
+        let disappeared = false;
+        try {
+          stale = (await inspectStale(lockPath, leaseMs)).stale;
+        } catch (inspectErr) {
+          const inspectCode = (inspectErr as NodeJS.ErrnoException)?.code;
+          if (inspectCode === "ENOENT") disappeared = true;
+        }
+        if (disappeared) continue;
 
-      if (stale) {
-        const reaped = await tryReapStaleLock(lockPath, leaseMs);
-        if (reaped) continue;
+        if (stale) {
+          const reaped = await tryReapStaleLock(lockPath, leaseMs);
+          if (reaped) continue;
+        }
       }
 
       const jitter = Math.floor(Math.random() * 25);
@@ -125,14 +134,24 @@ export async function acquireFileLock(lockPath: string, opts: FileLockOptions = 
   return undefined;
 }
 
-/** Releases the file lock only if it is still owned by `owner`. */
+/** Releases the file lock only if it is still owned by `owner` and its lease has not expired. */
 export async function releaseFileLock(lockPath: string, owner: string): Promise<void> {
+  const reapPath = `${lockPath}.reap`;
+  let guardHandle: fs.FileHandle | undefined;
   try {
+    // Coordinate with tryReapStaleLock so a slow release cannot unlink a successor's fresh lock.
+    guardHandle = await fs.open(reapPath, "wx", 0o600).catch(() => undefined);
     const raw = await fs.readFile(lockPath, "utf8");
-    if (parsePayload(raw)?.owner === owner) {
+    const payload = parsePayload(raw);
+    if (payload?.owner === owner && payload.until > Date.now()) {
       await fs.unlink(lockPath);
     }
   } catch {
     // Already released or removed.
+  } finally {
+    if (guardHandle) {
+      await guardHandle.close().catch(() => undefined);
+      await fs.unlink(reapPath).catch(() => undefined);
+    }
   }
 }

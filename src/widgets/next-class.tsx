@@ -2,15 +2,16 @@ import { Action, ActionPanel, Icon, Keyboard, LaunchType, Widget, launchCommand 
 import { showFailureToast } from "@raycast/utils";
 import { useEffect, useState } from "react";
 import { clock, formatDate } from "../lib/format";
-import { periodRange, semesterLabel } from "../lib/periods";
+import { semesterLabel } from "../lib/periods";
+import { isCurrentAccountCached } from "../lib/session";
 import { statusCircle } from "../lib/status-icon";
 import {
   DAYS,
   SHORT_DAYS,
-  isRunning,
   msUntilNextBoundary,
   nowInIndia,
   readWeek,
+  teachingRange,
   upcomingClasses,
 } from "../lib/timetable";
 
@@ -27,9 +28,8 @@ async function openTimetable(): Promise<void> {
 
 export default function NextClassWidget() {
   const [tick, setTick] = useState(0);
-  const week = readWeek();
+  const week = isCurrentAccountCached() ? readWeek() : undefined;
   const now = nowInIndia();
-  const running = week ? isRunning(week.period, now.instant.getTime()) : false;
   const items = week ? upcomingClasses(week, now) : [];
   const lead = items[0];
   const delay = msUntilNextBoundary(week, now);
@@ -46,16 +46,19 @@ export default function NextClassWidget() {
         subtitle: "Open My Timetable to load them",
       };
     }
-    if (!running) {
-      const range = periodRange(week.period);
-      const ts = now.instant.getTime();
-      const subtitle =
-        range && ts < range.start.getTime()
-          ? `Starts ${formatDate(range.start.toISOString())}`
-          : range && ts > range.end.getTime()
-            ? `Ended ${formatDate(range.end.toISOString())}`
-            : "No classes scheduled.";
-      return { title: semesterLabel(week.period, week.semester), subtitle };
+    const range = teachingRange(week.period);
+    const ts = now.instant.getTime();
+    if (range && ts < range.start.getTime()) {
+      return {
+        title: semesterLabel(week.period, week.semester),
+        subtitle: `Starts ${formatDate(range.start.toISOString())}`,
+      };
+    }
+    if (range && ts > range.end.getTime()) {
+      return {
+        title: semesterLabel(week.period, week.semester),
+        subtitle: `Ended ${formatDate(range.end.toISOString())}`,
+      };
     }
     return {
       title: "No upcoming classes",

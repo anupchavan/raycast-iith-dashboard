@@ -1,4 +1,4 @@
-import { DegreeAction, Impact } from "./DegreeProgress";
+import { DegreeAction, Impact, useRegistrationProgress } from "./DegreeProgress";
 import {
   Action,
   ActionPanel,
@@ -14,6 +14,7 @@ import {
 } from "@raycast/api";
 import { FormValidation, useCachedPromise, useCachedState, useForm } from "@raycast/utils";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { bucketOf, suggestedType } from "../lib/degree";
 import { shortType } from "../lib/course-type";
 import { web } from "../lib/api";
 import { errorMessage, showError } from "../lib/errors";
@@ -46,6 +47,7 @@ import { ClassMeeting, DAYS, ScheduleConflict, parseMeetings } from "../lib/time
 import { DraftItem, Offering, Validation } from "../lib/types";
 import { deadlines } from "../lib/windows";
 import { CommonActions, CopyCourseActions } from "./common";
+import { FacultyActions } from "./FacultyActions";
 
 const ALL = "";
 const { Metadata } = List.Item.Detail;
@@ -313,6 +315,26 @@ export function AddCourse({
         />
       )}
 
+      {data && visibleCount > 0 && (
+        <List.EmptyView
+          icon={Icon.MagnifyingGlass}
+          title="No Matching Courses"
+          description={
+            department !== ALL
+              ? `No ${department} courses match "${searchText.trim()}".`
+              : `No courses match "${searchText.trim()}".`
+          }
+          actions={
+            <ActionPanel>
+              {department !== ALL && (
+                <Action title="Show All Departments" icon={Icon.Globe} onAction={() => setDepartment(ALL)} />
+              )}
+              <CommonActions url={web.registration} onRefresh={revalidate} />
+            </ActionPanel>
+          }
+        />
+      )}
+
       {sections.map((s) =>
         s.items.length ? (
           <List.Section key={s.title} title={s.title} subtitle={searching ? undefined : String(s.items.length)}>
@@ -322,6 +344,10 @@ export function AddCourse({
                 conflicts.length > 0 && !isClosed(o) && (addable || (s.kind === "ineligible" && isSlotOnly(o)));
               const pendingOnly = replace && conflicts.every((c) => c.pendingDropId);
               const count = new Set(conflicts.map((c) => c.withCode)).size;
+              const deptCode = departmentName(o.department_id);
+              const deptFull = deptCode ? departmentTitle(deptCode) : "";
+              const room = roomName(o.location);
+              const instructors = displayInstructors(teachers?.[o.course_code]?.instructors ?? []);
               return (
                 <List.Item
                   key={o.offering_id}
@@ -339,8 +365,10 @@ export function AddCourse({
                   title={o.course_name}
                   keywords={[
                     o.course_code,
-                    departmentName(o.department_id),
+                    deptCode,
+                    deptFull !== deptCode ? deptFull : "",
                     slotName(o.slot_code) ?? "",
+                    room ?? "",
                     ...instructorKeywords(teachers?.[o.course_code]?.instructors ?? []),
                     replace ? "conflict clash" : "",
                   ].filter(Boolean)}
@@ -401,7 +429,13 @@ export function AddCourse({
                         />
                       )}
                       {!replace && !addable && <Action.OpenInBrowser url={web.registration} />}
-                      <CopyCourseActions code={o.course_code} name={o.course_name} room={roomName(o.location)} />
+                      <CopyCourseActions
+                        code={o.course_code}
+                        name={o.course_name}
+                        room={room}
+                        instructor={instructors.join(", ") || undefined}
+                      />
+                      <FacultyActions people={instructors} />
                       <ActionPanel.Section>{toggleIneligibleAction}</ActionPanel.Section>
                       <CommonActions url={replace || addable ? web.registration : undefined} onRefresh={revalidate} />
                     </ActionPanel>
@@ -550,6 +584,7 @@ function AddCourseForm(props: {
     handleSubmit,
     itemProps,
     setValidationError,
+    setValue,
     values: selection,
   } = useForm<Values>({
     validation: {
@@ -645,7 +680,7 @@ function AddCourseForm(props: {
         }
         const basketLabel = shortType(baskets.find((b) => b.id === values.basket)?.label ?? values.basket);
         const details = [
-          o.course_name,
+          body.course_name || o.course_name,
           `Type: ${basketLabel}`,
           ...(o.credits_variable ? [`Credits: ${values.credits}`] : []),
           ...(conflicts.length > 0 ? [`Schedule conflict with ${conflictsText(conflicts)}.`] : []),
@@ -675,7 +710,11 @@ function AddCourseForm(props: {
         await activeToast.hide();
         if (e instanceof Error && slotRefusal(e)) setBlocked(true);
         else {
-          if (replacement) {
+          if (
+            replacement &&
+            e instanceof Error &&
+            (e.message.startsWith("Review Pending Changes") || e.message.startsWith("Registration has changed"))
+          ) {
             pop();
             props.reviewChanges();
           }
@@ -687,6 +726,26 @@ function AddCourseForm(props: {
       }
     },
   });
+
+  const progress = useRegistrationProgress(roll, period);
+  const remove = replacement ? conflicts.flatMap((c) => (c.withOfferingId ? [c.withOfferingId] : [])) : [];
+  const selected = baskets.find((b) => b.id === selection.basket);
+  const suggested =
+    !o.requires_backlog && progress.plan && progress.data
+      ? suggestedType(progress.plan, progress.data, baskets, remove)
+      : undefined;
+  // Raycast can select the first item when the loading option disappears.
+  const preferred = baskets.find((b) => b.id === suggested);
+  const ordered = preferred ? [preferred, ...baskets.filter((b) => b !== preferred)] : baskets;
+  const waiting = progress.loading && !o.requires_backlog && !selected;
+  const basket = selected ?? (waiting ? undefined : ordered[0]);
+
+  // Keep useForm's value and validation state in sync once the recommended/default type resolves.
+  useEffect(() => {
+    if (waiting || selected || !ordered[0]) return;
+    setValue("basket", ordered[0].id);
+    setValidationError("basket", undefined);
+  }, [waiting, selected, ordered[0]?.id]);
 
   if (blocked) {
     const slot = slotName(o.slot_code);
@@ -731,7 +790,7 @@ function AddCourseForm(props: {
 
   return (
     <Form
-      isLoading={isLoading}
+      isLoading={isLoading || waiting}
       navigationTitle={replacement && !pendingOnly ? `Replace with ${o.course_code}` : `Add ${o.course_code}`}
       searchBarAccessory={<Form.LinkAccessory target={web.registration} text="Open in Browser" />}
       actions={
@@ -760,10 +819,12 @@ function AddCourseForm(props: {
       <Form.Dropdown
         title="Type"
         placeholder={error && !data ? "Types Unavailable" : undefined}
-        storeValue={!o.requires_backlog}
+        storeValue={false}
         {...itemProps.basket}
+        value={basket?.id ?? ""}
       >
-        {baskets.map((b) => (
+        {waiting && <Form.Dropdown.Item value="" title="Choose Type" />}
+        {ordered.map((b) => (
           <Form.Dropdown.Item key={b.id} value={b.id} title={shortType(b.label)} />
         ))}
       </Form.Dropdown>
@@ -774,18 +835,28 @@ function AddCourseForm(props: {
           {...itemProps.credits}
         />
       )}
-      <Impact
-        roll={roll}
-        period={period}
-        candidate={{
-          action: "add",
-          course_code: o.course_code,
-          offering_id: o.offering_id,
-          basket_id: selection.basket || baskets[0]?.id,
-          credits: o.credits_variable ? Number(selection.credits) : o.credits,
-        }}
-        remove={replacement ? conflicts.flatMap((c) => (c.withOfferingId ? [c.withOfferingId] : [])) : []}
-      />
+      {isLoading && !basket ? (
+        <Form.Description title="Degree Progress" text="Loading course types…" />
+      ) : !basket ? (
+        progress.plan ? (
+          <Form.Description
+            title="Degree Progress"
+            text={progress.message ?? (error ? "Types unavailable" : "Choose a type")}
+          />
+        ) : null
+      ) : (
+        <Impact
+          progress={progress}
+          candidate={{
+            action: "add",
+            course_code: o.course_code,
+            offering_id: o.offering_id,
+            basket_id: bucketOf(basket.id) ? basket.id : basket.label,
+            credits: o.credits_variable ? Number(selection.credits) : o.credits,
+          }}
+          remove={remove}
+        />
+      )}
       {o.course_name_variable && (
         <Form.TextField title="Title" placeholder="Title of your project or thesis" {...itemProps.title} />
       )}

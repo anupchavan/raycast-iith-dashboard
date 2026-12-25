@@ -85,11 +85,17 @@ export async function send(method: Method, path: string, opts: Options = {}): Pr
 }
 
 export async function request<T>(method: Method, path: string, opts: Options = {}): Promise<T> {
-  return readResponse<T>(await send(method, path, opts), "Disha");
+  return readResponse<T>(await send(method, path, opts), "Disha", { sessionAuth: Boolean(opts.token) });
 }
 
-export async function readResponse<T>(res: Response, who: string): Promise<T> {
-  const text = await res.text();
+export async function readResponse<T>(res: Response, who: string, opts: { sessionAuth?: boolean } = {}): Promise<T> {
+  let text: string;
+  try {
+    text = await res.text();
+  } catch (e) {
+    const timedOut = e instanceof Error && e.name === "TimeoutError";
+    throw new DishaError(timedOut ? `${who} took too long to respond.` : `Couldn't reach ${who}. Check your internet.`);
+  }
   if (isOffCampusPage(res.status, text)) throw new OffCampusError();
   let json: unknown;
   let malformed = false;
@@ -101,14 +107,16 @@ export async function readResponse<T>(res: Response, who: string): Promise<T> {
   // A 200 that isn't JSON is an HTML login or error page, not a valid API answer.
   if (res.ok && malformed) throw new DishaError(`${who} returned an unreadable response.`, res.status);
   if (!res.ok) {
-    if (res.status === 401) throw new AuthError();
+    if (res.status === 401 && opts.sessionAuth !== false) throw new AuthError();
     const retry = Number(res.headers.get("Retry-After"));
     const fallback =
-      res.status === 403
-        ? `${who} denied the request (403).`
-        : res.status >= 500
-          ? `${who} is having trouble (${res.status}). Try again in a few minutes.`
-          : `${who} returned an error (${res.status}).`;
+      res.status === 401
+        ? `${who} rejected the credentials (401).`
+        : res.status === 403
+          ? `${who} denied the request (403).`
+          : res.status >= 500
+            ? `${who} is having trouble (${res.status}). Try again in a few minutes.`
+            : `${who} returned an error (${res.status}).`;
     throw new DishaError(
       serverMessage(json) ?? fallback,
       res.status,
@@ -144,7 +152,8 @@ export const auth = {
     request<Tokens>("POST", "/auth/otp/verify", { body: { challenge_id: challengeId, otp } }),
   refresh: (refreshToken: string) =>
     request<Tokens>("POST", "/auth/refresh", { body: { refresh_token: refreshToken } }),
-  logout: (refreshToken: string) => request("POST", "/auth/logout", { body: { refresh_token: refreshToken } }),
+  logout: (refreshToken: string) =>
+    request("POST", "/auth/logout", { body: { refresh_token: refreshToken }, timeoutMs: 4_000 }),
   me: (token: string) => request<Me>("GET", "/auth/me", { token }),
 };
 
@@ -165,6 +174,9 @@ export function disha(call: Call, roll: string) {
   const r = seg(roll);
   const reg = `/course-registration/${r}`;
   return {
+    hostelFeeAccess: () => call<unknown>("GET", "/finance/hostel-payment-demands/access"),
+    hostelFees: () => call<unknown>("GET", "/finance/hostel-payment-demands"),
+    transactions: () => call<unknown>("GET", "/finance/payments"),
     /** Path of the 21 MB baskets response. Only offerings.ts reads it, as a stream. */
     basketsPath: (period: string) => `${reg}/baskets?period=${seg(period)}`,
     myCourses: () => call<MyCourse[]>("GET", `${reg}/my-courses`),

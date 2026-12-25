@@ -19,6 +19,8 @@ function load(name, fetch) {
   const cache = new Map();
   const module = { exports: {} };
   let logout;
+  let sessionRoll = "A";
+  let sessionAlive = true;
   bundles.get(name)(
     module,
     (id) => {
@@ -32,14 +34,22 @@ function load(name, fetch) {
         };
       if (id === "./session")
         return {
-          getSession: async () => ({ accessToken: "fake" }),
+          getSession: async () => (sessionAlive ? { accessToken: "fake", roll: sessionRoll } : undefined),
           onSessionCleared: (callback) => (logout = callback),
         };
       throw new Error("Unexpected import: " + id);
     },
     fetch,
   );
-  return { ...module.exports, cache, logout };
+  return {
+    ...module.exports,
+    cache,
+    logout,
+    setSession: (roll, alive = true) => {
+      sessionRoll = roll;
+      sessionAlive = alive;
+    },
+  };
 }
 
 test("empty or invalid menu responses cannot replace a working week", async () => {
@@ -140,4 +150,115 @@ test("an expired hostel response cannot retry an old registration on a new accou
     ["POST", "session=1"],
     ["GET", "session=2"],
   ]);
+});
+
+test("mess menu formatting, placeholder filtering, empty arrays and dish image matching", () => {
+  const menu = load("mess-menu");
+  const images = load("dish-images");
+  assert.equal(menu.dishDisplayCase("100 ml Curd"), "100 ml Curd");
+  assert.equal(
+    menu.dishDisplayCase("50 gms of boiled chana AND 25 gms of Oats"),
+    "50 gms of Boiled Chana and 25 gms of Oats",
+  );
+  assert.equal(menu.dishDisplayCase("VEG BIRYANI"), "Veg Biryani");
+  assert.equal(menu.dishDisplayCase("BBQ Chicken"), "BBQ Chicken");
+
+  const sunday = {
+    UDH: {
+      Sunday: {
+        Dinner: [
+          "Mirch ka Salan (add-on for biryani)",
+          "Chicken/Paneer Dum Biryani (200gm Chicken / 100gm Paneer)",
+        ],
+      },
+    },
+    "UDH Additional": { Sunday: { Dinner: ["Item 1", "Item 2", "Egg Bhurji (Rs. 40)"] } },
+  };
+  const dishes = menu.prominentMealDishes(sunday, "UDH", "Sunday", "Dinner");
+  assert.equal(dishes[0].name, "Chicken/Paneer Dum Biryani");
+  assert.ok(dishes.every((d) => !/^Item \d+$/.test(d.name)));
+  assert.equal(images.matchDishImage("Masala Tea")?.file, "tea.jpg");
+  assert.equal(images.matchDishImage("Masala Tea")?.isDrink, true);
+  assert.equal(images.matchDishImage("Moong Dal Halwa")?.file, "sweet.jpg");
+  assert.equal(images.matchDishImage("Chana Dal")?.file, "dal.jpg");
+  assert.equal(images.matchDishImage("Fish Gravy"), undefined);
+  assert.equal(images.matchDishImage("Jeera Mint Raita with Tadka and Masala"), undefined);
+  assert.equal(images.matchDishImage("Dal Kachori"), undefined);
+  assert.equal(images.matchDishImage("Fried Idli"), undefined);
+});
+
+test("public timetables parser handles live heading icons, callouts, gid, hygiene and multi-codes", () => {
+  const pc = load("public-courses");
+  assert.deepEqual(pc.parseSemesterLabel("Jan 12 – May 20, 2027"), { month: 0, year: 2027 });
+  const html = `
+    <h2><span class="ic"><i class="fa fa-table"></i></span>Timetable</h2>
+    <table><thead><tr><th>Department/Program</th><th>Jul 26 – Nov 26 semester</th></tr></thead>
+    <tbody><tr><td>Bio</td><td><a href="https://docs.google.com/spreadsheets/d/aaaaaaaaaaaaaaaaaaaa/edit?gid=1108#gid=1108">Click</a></td></tr></tbody></table>
+    <a class="callout" href="https://docs.google.com/spreadsheets/d/bbbbbbbbbbbbbbbbbbbb/edit?gid=999"><h4>Classroom Details for Jul-Nov 2026</h4></a>
+    <a class="callout" href="https://docs.google.com/spreadsheets/d/cccccccccccccccccccc/edit"><h4>Classroom Details for Jan-Jun 2025</h4></a>
+  `;
+  const parsed = pc.parseTimetablesPage(html);
+  assert.deepEqual(parsed.semester, { month: 6, year: 2026 });
+  assert.deepEqual(parsed.sheets, [
+    { id: "aaaaaaaaaaaaaaaaaaaa", gid: "1108" },
+    { id: "bbbbbbbbbbbbbbbbbbbb", gid: "999" },
+  ]);
+
+  const sheet = pc.parseTimetableSheet(
+    [
+      ["CODE", "Jul-Nov '26 Instructors", "Jul-Nov '25 Instructors", "Coordinator Name", "Segment"],
+      ["EE3900/EE1206", "F386 Dr. Ashish Kulkarni + Dr.Nagarajan", "Old Teacher", "CHE-LH-2", "16"],
+      ["BM 1060/5050", "Unspecified, Dr., Guest Faculty", "", "As per the Department", "16"],
+      ["MS50753", "Alice Smith", "", "", "16"],
+      ["CH6220", "Bob Jones", "", "", "Not offering this semester"],
+    ],
+    { month: 6, year: 2026 },
+  );
+  assert.deepEqual(sheet.EE3900.instructors, ["Ashish Kulkarni", "Nagarajan"]);
+  assert.deepEqual(sheet.EE1206.instructors, ["Ashish Kulkarni", "Nagarajan"]);
+  assert.equal(sheet.BM1060, undefined);
+  assert.deepEqual(sheet.MS50753.instructors, ["Alice Smith"]);
+  assert.equal(sheet.CH6220, undefined);
+  assert.deepEqual(pc.displayInstructors(["F386 Dr. Ashish Kulkarni", "Ashish Kulkarni"]), ["Ashish Kulkarni"]);
+});
+
+test("faculty directory preserves homonyms as ambiguous and matches initialed names", () => {
+  const f = load("faculty");
+  const dir = f.parseFacultyDirectory(`
+    <h5><a href="/la/neeraj.kumar/">Neeraj Kumar</a></h5>
+    <h5><a href="/math/neeraj/">Neeraj Kumar</a></h5>
+    <h5><a href="/ce/maheswaran/">Maheswaran R.</a></h5>
+    <h5><a href="/ee/gvv/">G V V Sharma</a></h5>
+  `);
+  assert.equal(f.findFaculty("Neeraj Kumar", dir), undefined);
+  assert.equal(f.findFaculty("Maheswaran Rathinasamy", dir)?.url, "https://iith.ac.in/ce/maheswaran/");
+  assert.equal(f.findFaculty("GVV Sharma", dir)?.url, "https://iith.ac.in/ee/gvv/");
+});
+
+test("hostel portal throws AuthError on expired session and enforces roll binding", async () => {
+  const { messFor, setSession, logout } = load("hostel", async () =>
+    Response.json({}, { headers: { "Set-Cookie": "session=1" } }),
+  );
+  setSession("A", false);
+  logout();
+  await assert.rejects(messFor("A").mine(), (err) => err.name === "AuthError");
+  setSession("B", true);
+  await assert.rejects(messFor("A").mine(), /account changed/);
+});
+
+test("bus refresh rejects empty 200 payloads, marks partial failures stale and preserves stop hyphens", async () => {
+  let transport = { bus: { "Hostel-A to Main Gate": ["09:00"] }, EV: {} };
+  let city = { bus: { "iith-ptc": ["10:00"] } };
+  const bus = load("bus", async (url) => Response.json(url.pathname.includes("cityBus") ? city : transport));
+  const ok = await bus.refreshBusSchedule();
+  assert.equal(ok.schedule.campus[0].name, "Hostel-A → Main Gate");
+  assert.ok(ok.fetchedAt > 0);
+  transport = {};
+  city = {};
+  await assert.rejects(bus.refreshBusSchedule(), /unreadable/);
+  assert.equal(bus.readBusSchedule().schedule.campus.length, 1);
+  transport = { bus: { "Hostel-A to Main Gate": ["09:00"] }, EV: {} };
+  const partial = await bus.refreshBusSchedule();
+  assert.equal(partial.fetchedAt, 0);
+  assert.equal(bus.isBusCacheStale(partial), true);
 });

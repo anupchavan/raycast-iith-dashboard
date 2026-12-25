@@ -1,4 +1,4 @@
-import { Cache, LocalStorage, environment } from "@raycast/api";
+import { Cache, LocalStorage, environment, getPreferenceValues } from "@raycast/api";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { AuthError, Call, DishaError, Method, OffCampusError, auth, disha, readResponse, request, send } from "./api";
@@ -8,6 +8,7 @@ import { acquireFileLock, releaseFileLock } from "./lock";
 // Tokens live there and nowhere else: never in preferences, files, logs, or Cache.
 
 const SESSION_KEY = "session";
+const CHALLENGE_KEY = "otpChallenge";
 /** Refresh when the 15-minute access token has less than this left. */
 const MARGIN_MS = 60_000;
 /** Exceeds the 20s refresh HTTP timeout so a slow refresh never loses its lock mid-flight. */
@@ -21,12 +22,14 @@ export type Session = {
   roll: string;
   name: string;
   email: string;
+  /** Normalized preference email used to authenticate (may be an alias or subdomain). */
+  loginEmail?: string;
   loggedInAt: number;
   refreshedAt: number;
 };
 
 /** Who is logged in, without the tokens. Kept in Cache so commands render immediately on open. */
-export type Profile = Pick<Session, "roll" | "name" | "email">;
+export type Profile = Pick<Session, "roll" | "name" | "email" | "loginEmail">;
 
 const cache = new Cache();
 const PROFILE_KEY = "profile";
@@ -40,12 +43,35 @@ export function getProfile(): Profile | undefined {
   }
 }
 
+export function profileMatchesEmail(profile: Profile | undefined, email: string | undefined): boolean {
+  if (!profile || !email) return false;
+  const target = email.trim().toLowerCase();
+  if (!target) return false;
+  return profile.email.toLowerCase() === target || profile.loginEmail?.toLowerCase() === target;
+}
+
+/**
+ * Synchronous check for cache-only commands and widgets: true when cached account data still
+ * belongs to the currently configured institute email (zero network or LocalStorage work).
+ */
+export function isCurrentAccountCached(): boolean {
+  const profile = getProfile();
+  if (!profile) return false;
+  try {
+    const pref = getPreferenceValues<Preferences>().email?.trim().toLowerCase();
+    if (!pref) return true;
+    return profileMatchesEmail(profile, pref);
+  } catch {
+    return true;
+  }
+}
+
 /** Rebuilds the cached profile from the stored login when Raycast has evicted Cache. */
 export async function restoreProfile(): Promise<Profile | undefined> {
   try {
     const s = await read();
     if (!s) return undefined;
-    const profile: Profile = { roll: s.roll, name: s.name, email: s.email };
+    const profile: Profile = { roll: s.roll, name: s.name, email: s.email, loginEmail: s.loginEmail };
     cache.set(PROFILE_KEY, JSON.stringify(profile));
     return profile;
   } catch {
@@ -65,10 +91,19 @@ async function read(): Promise<Session | undefined> {
 }
 
 async function saveSession(s: Session): Promise<void> {
-  await LocalStorage.setItem(SESSION_KEY, JSON.stringify(s));
-  const profile: Profile = { roll: s.roll, name: s.name, email: s.email };
   const previous = getProfile();
-  if (previous?.roll !== s.roll || previous.email !== s.email || previous.name !== s.name) {
+  if (previous?.roll && previous.roll !== s.roll) {
+    clearAllCaches();
+    for (const fn of cleanups) fn();
+  }
+  await LocalStorage.setItem(SESSION_KEY, JSON.stringify(s));
+  const profile: Profile = { roll: s.roll, name: s.name, email: s.email, loginEmail: s.loginEmail };
+  if (
+    previous?.roll !== s.roll ||
+    previous.email !== s.email ||
+    previous.name !== s.name ||
+    previous.loginEmail !== s.loginEmail
+  ) {
     cache.set(PROFILE_KEY, JSON.stringify(profile));
     notify(profile);
   }
@@ -104,6 +139,7 @@ function clearAllCaches(): void {
 /** Forgets the login and wipes all cached account data across every namespace. */
 export async function clearSession(options: { silent?: boolean } = {}): Promise<void> {
   await LocalStorage.removeItem(SESSION_KEY);
+  await LocalStorage.removeItem(CHALLENGE_KEY);
   clearAllCaches();
   for (const fn of cleanups) fn();
   // Silent when the command is about to close anyway: notifying would mount OtpForm and send an OTP.
@@ -221,9 +257,9 @@ async function refreshIfNeeded(failedToken?: string): Promise<Session | undefine
       if (e instanceof OffCampusError) throw e;
       const status = (e as { status?: number })?.status;
       if (status !== 400 && status !== 401 && status !== 403) throw e;
-      // If another command rotated the token in the meantime, use the newer session.
+      // If another command already cleared or rotated the token in the meantime, don't clobber or notify.
       const latest = await read();
-      if (latest && latest.refreshToken !== s.refreshToken) return latest;
+      if (!latest || latest.refreshToken !== s.refreshToken) return latest;
       await clearSession();
       return undefined;
     }
@@ -276,16 +312,31 @@ export async function stream(roll: string, pathStr: string, timeoutMs: number): 
 }
 
 /** Turns fresh tokens from the OTP form into a stored session. */
-export async function startSession(tokens: { access_token: string; refresh_token: string; session_id?: string }) {
+export async function startSession(
+  tokens: { access_token: string; refresh_token: string; session_id?: string },
+  loginEmail?: string,
+) {
+  if (
+    typeof tokens?.access_token !== "string" ||
+    !tokens.access_token ||
+    typeof tokens?.refresh_token !== "string" ||
+    !tokens.refresh_token
+  ) {
+    throw new DishaError("Disha returned an incomplete login. Try again.");
+  }
   const me = await auth.me(tokens.access_token);
+  if (typeof me?.id !== "string" || !me.id || typeof me?.email !== "string" || !me.email) {
+    throw new DishaError("Disha returned an incomplete profile. Try again.");
+  }
   const now = Date.now();
   const s: Session = {
     accessToken: tokens.access_token,
     refreshToken: tokens.refresh_token,
     sessionId: tokens.session_id,
     roll: me.id,
-    name: me.name,
+    name: me.name || me.id,
     email: me.email,
+    loginEmail: loginEmail?.trim().toLowerCase() || undefined,
     loggedInAt: now,
     refreshedAt: now,
   };

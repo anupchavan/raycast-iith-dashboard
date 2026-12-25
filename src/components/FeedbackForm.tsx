@@ -38,6 +38,7 @@ export function FeedbackFormView(props: { roll: string; offeringId: string; onSu
     error,
     isLoading,
     revalidate,
+    mutate,
   } = useDisha((r: string, o: string) => api(r).feedbackForm(o), [roll, offeringId], {
     failureTitle: "Unable to load the feedback form",
   });
@@ -129,7 +130,21 @@ export function FeedbackFormView(props: { roll: string; offeringId: string; onSu
               course_comments: values.courseRemarks.trim(),
               instructors: done,
             };
-        await api(roll).submitFeedback(form.offering_id, body);
+        await mutate(api(roll).submitFeedback(form.offering_id, body), {
+          optimisticUpdate: (prev) => {
+            if (!prev) return prev;
+            const ratedNow = new Set(done.map((d) => d.emp_id));
+            const remaining = (prev.unrated_instructor_emp_ids ?? prev.faculty.map((f) => f.emp_id)).filter(
+              (id) => !ratedNow.has(id),
+            );
+            return {
+              ...prev,
+              submitted: true,
+              can_rate_more: remaining.length > 0,
+              unrated_instructor_emp_ids: remaining,
+            };
+          },
+        });
         toast.style = Toast.Style.Success;
         toast.title = "Submitted Feedback";
         toast.message = form.course_code;

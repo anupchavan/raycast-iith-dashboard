@@ -1,3 +1,4 @@
+import { AuthError } from "./api";
 import type { disha, RegisterBody } from "./api";
 import { phaseOf } from "./offerings";
 import {
@@ -85,21 +86,24 @@ function checkDraft(draft: Draft, period: string) {
 
 // Restoring a removed addition gives it a new draft item ID.
 export function sameItems(a: DraftItem[], b: DraftItem[], compareIds = true) {
-  return (
-    a.length === b.length &&
-    a.every((x) =>
-      b.some(
-        (y) =>
-          (!compareIds || x.id === y.id) &&
-          x.offering_id === y.offering_id &&
-          x.action === y.action &&
-          x.basket_id === y.basket_id &&
-          x.registration_type === y.registration_type &&
-          x.credits === y.credits &&
-          x.course_name === y.course_name,
-      ),
-    )
-  );
+  if (a.length !== b.length) return false;
+  const used = new Set<number>();
+  return a.every((x) => {
+    const idx = b.findIndex(
+      (y, i) =>
+        !used.has(i) &&
+        (!compareIds || x.id === y.id) &&
+        x.offering_id === y.offering_id &&
+        x.action === y.action &&
+        x.basket_id === y.basket_id &&
+        x.registration_type === y.registration_type &&
+        x.credits === y.credits &&
+        x.course_name === y.course_name,
+    );
+    if (idx < 0) return false;
+    used.add(idx);
+    return true;
+  });
 }
 
 function reason(validation: Validation | null | undefined, fallback: string) {
@@ -143,7 +147,12 @@ export async function replaceCourse(
   const [catalog, courses, timetable, draft] = await Promise.all([
     client.available(period),
     client.myCourses(),
-    client.timetable(period),
+    Promise.resolve()
+      .then(() => client.timetable(period))
+      .catch((e) => {
+        if (e instanceof AuthError) throw e;
+        return undefined;
+      }),
     client.draft(period),
   ]);
   const pending = checkDraft(draft, period);
@@ -156,14 +165,14 @@ export async function replaceCourse(
     target.course_code !== offering.course_code ||
     (target.windows?.registration_open === false && target.windows.add_open === false) ||
     !confirmed.length ||
-    timetable.period_name?.trim() !== period ||
+    (timetable && timetable.items?.length && timetable.period_name?.trim() !== period) ||
     registered.some((c) => c.offering_id === body.offering_id) ||
     pending.some((x) => x.offering_id === body.offering_id)
   )
     changed();
 
   const drops = pending.filter((x) => x.action?.toLowerCase() === "drop");
-  const meetings = timetable.items.length
+  const meetings = timetable?.items?.length
     ? classes(timetable.items, registered, period)
     : meetingsFromCourses(registered);
   const adds = pending.filter((x) => x.action?.toLowerCase() === "add");

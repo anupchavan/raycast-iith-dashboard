@@ -1,6 +1,6 @@
 import { Cache } from "@raycast/api";
 import { toDate } from "./format";
-import { periodTitle } from "./periods";
+import { hasEnded, periodTitle } from "./periods";
 import { FeedbackItem, SegmentWindow } from "./types";
 import { deadlines, groupSegmentWindows } from "./windows";
 
@@ -92,6 +92,21 @@ export function readDeadlinesCache(): DeadlinesCache {
   return { registration, feedback };
 }
 
+/** Infer whether a cached registration window has opened since it was fetched. */
+function effectiveWindow(w: SegmentWindow, now: number): SegmentWindow {
+  const regOpens = toDate(w.registration_opens_at)?.getTime();
+  const regCloses = toDate(w.registration_closes_at)?.getTime();
+  const regActive =
+    Boolean(w.registration_open) || (regOpens != null && regOpens <= now && (regCloses == null || regCloses > now));
+  const adOpens = toDate(w.add_drop_opens_at)?.getTime();
+  const addCloses = toDate(w.add_closes_at)?.getTime();
+  const dropCloses = toDate(w.drop_closes_at)?.getTime();
+  const addActive = Boolean(w.add_open) || (adOpens != null && adOpens <= now && addCloses != null && addCloses > now);
+  const dropActive =
+    Boolean(w.drop_open) || (adOpens != null && adOpens <= now && dropCloses != null && dropCloses > now);
+  return { ...w, registration_open: regActive, add_open: addActive, drop_open: dropActive };
+}
+
 /** Active and upcoming registration, add/drop, and course feedback deadlines, soonest first. */
 export function upcomingDeadlines(cached: DeadlinesCache, now = Date.now(), limit = 9): WidgetDeadline[] {
   const out: WidgetDeadline[] = [];
@@ -99,8 +114,11 @@ export function upcomingDeadlines(cached: DeadlinesCache, now = Date.now(), limi
 
   for (const reg of cached.registration ?? []) {
     const label = periodTitle(reg.period);
-    const groups = groupSegmentWindows(reg.windows, now);
-    if (groups.length === 0 && reg.listedOpen) {
+    const groups = groupSegmentWindows(
+      reg.windows.map((w) => effectiveWindow(w, now)),
+      now,
+    );
+    if (groups.length === 0 && reg.listedOpen && !hasEnded(reg.period, now)) {
       const key = `reg-open:${reg.period}`;
       if (!seen.has(key)) {
         seen.add(key);
@@ -121,20 +139,25 @@ export function upcomingDeadlines(cached: DeadlinesCache, now = Date.now(), limi
     for (const group of groups) {
       for (const d of deadlines(group.window, now)) {
         const cur = soonest.get(d.title);
-        const segments = group.segmentsLabel.replace(/^Segments /, "");
+        const segments = group.segmentsLabel.replace(/^Segments? /, "");
         if (!cur || Date.parse(d.at) < Date.parse(cur.at))
           soonest.set(d.title, { title: d.title, at: d.at, segments: [segments] });
         else if (Date.parse(d.at) === Date.parse(cur.at)) cur.segments.push(segments);
       }
     }
     for (const d of soonest.values()) {
+      const id = `reg:${reg.period}:${d.title}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
       const all = d.segments.length === groups.length;
       out.push({
-        id: `reg:${reg.period}:${d.title}`,
+        id,
         title: d.title,
         subtitle: label,
         at: d.at,
-        detail: all ? undefined : `Segments ${d.segments.join(", ")}`,
+        detail: all
+          ? undefined
+          : `${d.segments.length === 1 && !d.segments[0].includes("–") ? "Segment" : "Segments"} ${d.segments.join(", ")}`,
         source: "registration",
       });
     }
@@ -147,22 +170,29 @@ export function upcomingDeadlines(cached: DeadlinesCache, now = Date.now(), limi
     const upcomingByOpen = new Map<string, { total: number; at: string }>();
 
     for (const item of fb.items) {
-      if (item.canFill) {
-        const closeDate = toDate(item.closesAt);
+      const openDate = toDate(item.opensAt);
+      const closeDate = toDate(item.closesAt);
+      const inferredOpen =
+        !item.submitted &&
+        openDate != null &&
+        openDate.getTime() <= now &&
+        closeDate != null &&
+        closeDate.getTime() > now;
+      if (item.canFill || inferredOpen) {
         if (closeDate && closeDate.getTime() <= now) continue;
+        if (!closeDate && hasEnded(fb.period, now)) continue;
         const at = closeDate && item.closesAt ? item.closesAt : undefined;
-        const key = at ?? "open";
+        const key = closeDate ? String(closeDate.getTime()) : "open";
         const cur = openByClose.get(key) ?? { mandatory: 0, total: 0, at };
         cur.total += 1;
         if (item.mandatory) cur.mandatory += 1;
         openByClose.set(key, cur);
       } else if (!item.submitted && !item.feedbackOpen) {
-        const openDate = toDate(item.opensAt);
         if (!item.opensAt || !openDate || openDate.getTime() <= now) continue;
-        const at = item.opensAt;
-        const cur = upcomingByOpen.get(at) ?? { total: 0, at };
+        const key = String(openDate.getTime());
+        const cur = upcomingByOpen.get(key) ?? { total: 0, at: item.opensAt };
         cur.total += 1;
-        upcomingByOpen.set(at, cur);
+        upcomingByOpen.set(key, cur);
       }
     }
 
@@ -177,13 +207,13 @@ export function upcomingDeadlines(cached: DeadlinesCache, now = Date.now(), limi
       });
     }
 
-    for (const [at, g] of upcomingByOpen) {
+    for (const [key, g] of upcomingByOpen) {
       const countText = g.total === 1 ? "1 form" : `${g.total} forms`;
       out.push({
-        id: `fb-open:${fb.period}:${at}`,
+        id: `fb-open:${fb.period}:${key}`,
         title: "Course Feedback Opens",
         subtitle: `${countText} · ${label}`,
-        at,
+        at: g.at,
         source: "feedback",
       });
     }
@@ -198,15 +228,18 @@ export function upcomingDeadlines(cached: DeadlinesCache, now = Date.now(), limi
   return out.slice(0, limit);
 }
 
-/** Fixed-width short countdown with no singular/plural switching ("<1m", "45m", "14h", "5d", "3w"). */
+/** Fixed-width short countdown with no singular/plural switching ("<1m", "45m", "1h", "5d", "3w"). */
 export function countdownShort(iso: string, now = Date.now()): string {
   const target = toDate(iso)?.getTime();
   if (!target) return "Open";
   const diffMs = Math.max(0, target - now);
   if (diffMs < 60_000) return "<1m";
-  if (diffMs < 3_600_000) return `${Math.ceil(diffMs / 60_000)}m`;
-  if (diffMs < 86_400_000) return `${Math.ceil(diffMs / 3_600_000)}h`;
-  if (diffMs < 14 * 86_400_000) return `${Math.ceil(diffMs / 86_400_000)}d`;
+  const mins = Math.ceil(diffMs / 60_000);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.ceil(diffMs / 3_600_000);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.ceil(diffMs / 86_400_000);
+  if (days < 14) return `${days}d`;
   return `${Math.round(diffMs / (7 * 86_400_000))}w`;
 }
 

@@ -317,3 +317,14 @@ test("a combined catalog restriction shows the overlap but offers no swap", () =
   assert.ok(isSlotClash(o));
   assert.ok(!isSlotOnly(o));
 });
+
+test("replaceCourse falls back to course slot_blocks when /timetable fails and sameItems is symmetric", async () => {
+  const f = fixture();
+  f.api.timetable = () => Promise.reject(new Error("Timetable service unavailable"));
+  f.registered[0].slot_blocks = [{ time_range: "Mon 09:00-10:00" }];
+  await f.run();
+  assert.deepEqual(f.writes, ["drop R", "remove q", "add T"]);
+  const x = { id: "1", offering_id: "a", action: "add" };
+  const y = { id: "2", offering_id: "b", action: "add" };
+  assert.equal(sameItems([x, x], [x, y]), false);
+});

@@ -28,7 +28,7 @@ export function periodKey(name: string): number {
 }
 
 export function sortPeriods(names: Iterable<string>): string[] {
-  return [...new Set(names)].sort((a, b) => periodKey(b) - periodKey(a));
+  return [...new Set([...names].map((n) => n.trim()).filter(Boolean))].sort((a, b) => periodKey(b) - periodKey(a));
 }
 
 /** The period running today, or else the most recent one that has started. */
@@ -44,10 +44,10 @@ export function currentOrLast(names: string[], now = Date.now()): string | undef
   );
 }
 
-/** A regular term as a count of half-years: JAN-JUN Y is 2Y, JUL-NOV Y is 2Y + 1. Summer and other names: undefined. */
+/** A regular term as a count of half-years: JAN-JUN/APR Y is 2Y, JUL-NOV/DEC Y is 2Y + 1. Summer and other names: undefined. */
 function termIndex(name: string): number | undefined {
-  const m = /^(JAN-JUN|JUL-NOV)\s+(\d{4})$/.exec(name.trim().toUpperCase());
-  return m ? Number(m[2]) * 2 + (m[1] === "JUL-NOV" ? 1 : 0) : undefined;
+  const m = /^(JAN-(?:APR|JUN)|JUL-(?:NOV|DEC))\s+(\d{4})$/.exec(name.trim().toUpperCase());
+  return m ? Number(m[2]) * 2 + (m[1].startsWith("JUL") ? 1 : 0) : undefined;
 }
 
 /** Normal length in semesters by the program code in an IITH roll number (XX23BTECHXXXXX -> BTECH). */
@@ -60,6 +60,7 @@ const NORMAL_LENGTH: Record<string, number> = {
   MA: 4,
   MBA: 4,
   RESCH: 10,
+  PHD: 10,
 };
 const RESEARCH = new Set(["RESCH", "PHD"]);
 

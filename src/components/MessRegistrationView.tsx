@@ -14,7 +14,7 @@ import {
 } from "@raycast/api";
 import { FormValidation, getProgressIcon, useForm } from "@raycast/utils";
 import { useRef } from "react";
-import { web } from "../lib/api";
+import { AuthError, web } from "../lib/api";
 import { errorMessage, showError } from "../lib/errors";
 import { useDisha } from "../lib/hooks";
 import {
@@ -24,32 +24,42 @@ import {
   blockReasonOf,
   hallTitle,
   mealsTitle,
-  mess,
+  messFor,
   messTitle,
   sessionTitle,
   sortedCapacityRows,
 } from "../lib/hostel";
 import { clearRegisteredHall, saveRegisteredHall } from "../lib/mess-menu";
+import { getProfile } from "../lib/session";
 import { useProfile } from "./Authenticated";
 import { CommonActions } from "./common";
 import { RebatesView, daysLeft } from "./RebatesView";
 
 // Roll number keys the cache so switching accounts never shows another student's mess registration.
 async function loadMess(roll: string) {
+  const client = messFor(roll);
   const [sessions, mine, capacityResult, rebatesResult] = await Promise.all([
-    mess.sessions(),
-    mess.mine(),
-    mess
+    client.sessions(),
+    client.mine(),
+    client
       .capacity()
       .then((value) => ({ value, failed: false as const }))
-      .catch(() => ({ value: undefined, failed: true as const })),
-    mess
+      .catch((e) => {
+        if (e instanceof AuthError) throw e;
+        return { value: undefined, failed: true as const };
+      }),
+    client
       .rebates()
       .then((value) => ({ value, failed: false as const }))
-      .catch(() => ({ value: undefined, failed: true as const })),
+      .catch((e) => {
+        if (e instanceof AuthError) throw e;
+        return { value: undefined, failed: true as const };
+      }),
   ]);
-  if (mine?.dining_type) saveRegisteredHall(mine.dining_type);
-  else clearRegisteredHall();
+  if (getProfile()?.roll === roll) {
+    if (mine?.dining_type) saveRegisteredHall(mine.dining_type);
+    else clearRegisteredHall();
+  }
 
   const session =
     sessions.open_sessions.find((s) => s.id === sessions.default_session_id) ??
@@ -91,7 +101,9 @@ export function MessRegistrationView(props: { navigationTitle?: string }) {
         <Action.Push
           title="Register for Mess"
           icon={Icon.Pencil}
-          target={<MessRegisterForm session={session} capacity={data?.capacity} onRegistered={revalidate} />}
+          target={
+            <MessRegisterForm roll={roll} session={session} capacity={data?.capacity} onRegistered={revalidate} />
+          }
         />
       )}
       <CommonActions url={web.mess} onRefresh={revalidate} />
@@ -122,6 +134,14 @@ export function MessRegistrationView(props: { navigationTitle?: string }) {
             <List.Item
               title={myMess ? messTitle(myMess) : "Registered"}
               subtitle={mine.dining_type ? hallTitle(mine.dining_type) : undefined}
+              keywords={[
+                myMess ?? "",
+                myMess ? messTitle(myMess) : "",
+                mine.dining_type ?? "",
+                mine.dining_type ? hallTitle(mine.dining_type) : "",
+                mine.category ?? "",
+                mine.category ? mealsTitle(mine.category) : "",
+              ].filter(Boolean)}
               accessories={mine.category ? [{ text: mealsTitle(mine.category) }] : undefined}
               actions={defaultActions}
             />
@@ -144,23 +164,26 @@ export function MessRegistrationView(props: { navigationTitle?: string }) {
             />
           )}
 
-          {data.rebates?.remaining_days != null && (
-            <List.Item
-              title="Rebate Days Left"
-              accessories={[
-                {
-                  text: daysLeft(data.rebates),
-                  tooltip: data.rebates.used_days ? `${data.rebates.used_days} used this semester` : undefined,
-                },
-              ]}
-              actions={
-                <ActionPanel>
-                  <Action.Push title="Show Rebates" icon={Icon.Calendar} target={<RebatesView />} />
-                  <CommonActions url={web.rebate} onRefresh={revalidate} />
-                </ActionPanel>
-              }
-            />
-          )}
+          <List.Item
+            title={data.rebates?.remaining_days != null ? "Rebate Days Left" : "Mess Rebates"}
+            keywords={["rebate", "rebates", "leave"]}
+            accessories={
+              data.rebates?.remaining_days != null
+                ? [
+                    {
+                      text: daysLeft(data.rebates),
+                      tooltip: data.rebates.used_days ? `${data.rebates.used_days} used this semester` : undefined,
+                    },
+                  ]
+                : undefined
+            }
+            actions={
+              <ActionPanel>
+                <Action.Push title="Show Rebates" icon={Icon.Calendar} target={<RebatesView />} onPop={revalidate} />
+                <CommonActions url={web.rebate} onRefresh={revalidate} />
+              </ActionPanel>
+            }
+          />
         </List.Section>
       )}
 
@@ -193,6 +216,7 @@ export function MessRegistrationView(props: { navigationTitle?: string }) {
                         icon={Icon.Pencil}
                         target={
                           <MessRegisterForm
+                            roll={roll}
                             session={session}
                             capacity={data.capacity}
                             initialMess={m}
@@ -207,7 +231,12 @@ export function MessRegistrationView(props: { navigationTitle?: string }) {
                         title="Register for Mess"
                         icon={Icon.Pencil}
                         target={
-                          <MessRegisterForm session={session} capacity={data.capacity} onRegistered={revalidate} />
+                          <MessRegisterForm
+                            roll={roll}
+                            session={session}
+                            capacity={data.capacity}
+                            onRegistered={revalidate}
+                          />
                         }
                       />
                     )}
@@ -237,21 +266,23 @@ export function MessRegistrationView(props: { navigationTitle?: string }) {
 type Values = { mess: string; dining_type: string; category: string };
 
 function MessRegisterForm(props: {
+  roll: string;
   session: MessSession;
   capacity?: Capacity;
   initialMess?: string;
   initialHall?: string;
   onRegistered: () => void;
 }) {
-  const { session, capacity, initialMess, initialHall, onRegistered } = props;
+  const { roll, session, capacity, initialMess, initialHall, onRegistered } = props;
   const { pop } = useNavigation();
   const busy = useRef(false);
 
-  const messes = session.applies_to.length
-    ? [...session.applies_to].sort((a, b) => a.localeCompare(b))
+  const appliesTo = session.applies_to ?? [];
+  const messes = appliesTo.length
+    ? [...appliesTo].sort((a, b) => a.localeCompare(b))
     : Object.keys(capacity?.messes ?? {}).sort((a, b) => a.localeCompare(b));
 
-  const { handleSubmit, itemProps, values } = useForm<Values>({
+  const { handleSubmit, itemProps, setValidationError, values } = useForm<Values>({
     initialValues: {
       mess: initialMess && messes.includes(initialMess) ? initialMess : (messes[0] ?? ""),
       dining_type: initialHall ?? "UDH",
@@ -265,33 +296,48 @@ function MessRegisterForm(props: {
         if (stats && stats.available <= 0) return "This dining hall is full. Choose another.";
         return undefined;
       },
-      category: FormValidation.Required,
+      category: (val) => {
+        if (!val) return "Select a meal plan";
+        const stats =
+          values.mess && values.dining_type ? capacity?.messes?.[values.mess]?.[values.dining_type] : undefined;
+        if (stats) {
+          if (val === "Veg" && stats.available_veg != null && stats.available_veg <= 0) {
+            return "No vegetarian seats left in this hall.";
+          }
+          if (val === "Non-Veg" && stats.available_non_veg != null && stats.available_non_veg <= 0) {
+            return "No non-vegetarian seats left in this hall.";
+          }
+        }
+        return undefined;
+      },
     },
     async onSubmit(v) {
       if (busy.current) return false;
-      const confirmed = await confirmAlert({
-        title: `Register for ${messTitle(v.mess)}?`,
-        message: `${hallTitle(v.dining_type)}, ${mealsTitle(v.category)}\n${sessionTitle(session)}`,
-        icon: Icon.MugSteam,
-        primaryAction: { title: "Register", style: Alert.ActionStyle.Default },
-      });
-      if (!confirmed) return false;
-
       busy.current = true;
-      const toast = await showToast({ style: Toast.Style.Animated, title: "Registering for Mess" });
       try {
-        await mess.register({ ...v, session_id: session.id });
-        saveRegisteredHall(v.dining_type);
-        toast.style = Toast.Style.Success;
-        toast.title = `Registered for ${messTitle(v.mess)}`;
-        toast.message = `${hallTitle(v.dining_type)} · ${mealsTitle(v.category)}`;
-        onRegistered();
-        pop();
-        return true;
-      } catch (e) {
-        await toast.hide();
-        await showError("Unable to register for mess", e);
-        return false;
+        const confirmed = await confirmAlert({
+          title: `Register for ${messTitle(v.mess)}?`,
+          message: `${hallTitle(v.dining_type)}, ${mealsTitle(v.category)}\n${sessionTitle(session)}`,
+          icon: Icon.MugSteam,
+          primaryAction: { title: "Register", style: Alert.ActionStyle.Default },
+        });
+        if (!confirmed) return false;
+
+        const toast = await showToast({ style: Toast.Style.Animated, title: "Registering for Mess" });
+        try {
+          await messFor(roll).register({ ...v, session_id: session.id });
+          if (getProfile()?.roll === roll) saveRegisteredHall(v.dining_type);
+          toast.style = Toast.Style.Success;
+          toast.title = `Registered for ${messTitle(v.mess)}`;
+          toast.message = `${hallTitle(v.dining_type)} · ${mealsTitle(v.category)}`;
+          onRegistered();
+          pop();
+          return true;
+        } catch (e) {
+          await toast.hide();
+          await showError("Unable to register for mess", e);
+          return false;
+        }
       } finally {
         busy.current = false;
       }
@@ -320,17 +366,31 @@ function MessRegisterForm(props: {
       }
     >
       <Form.Description title="Session" text={sessionTitle(session)} />
-      {/* Omit storeValue when prefilled from a hall row so Raycast respects the chosen hall. */}
-      <Form.Dropdown title="Mess" storeValue={!initialMess} {...itemProps.mess}>
+      <Form.Dropdown
+        title="Mess"
+        {...itemProps.mess}
+        onChange={(v) => {
+          itemProps.mess.onChange?.(v);
+          setValidationError("dining_type", undefined);
+          setValidationError("category", undefined);
+        }}
+      >
         {messes.map((m) => (
           <Form.Dropdown.Item key={m} value={m} title={messTitle(m)} />
         ))}
       </Form.Dropdown>
-      <Form.Dropdown title="Dining Hall" storeValue={!initialHall} {...itemProps.dining_type}>
+      <Form.Dropdown
+        title="Dining Hall"
+        {...itemProps.dining_type}
+        onChange={(v) => {
+          itemProps.dining_type.onChange?.(v);
+          setValidationError("category", undefined);
+        }}
+      >
         <Form.Dropdown.Item value="UDH" title={hallOptionTitle("UDH")} />
         <Form.Dropdown.Item value="LDH" title={hallOptionTitle("LDH")} />
       </Form.Dropdown>
-      <Form.Dropdown title="Meals" storeValue {...itemProps.category}>
+      <Form.Dropdown title="Meals" {...itemProps.category}>
         {MEALS.map((m) => (
           <Form.Dropdown.Item key={m.value} value={m.value} title={m.title} />
         ))}

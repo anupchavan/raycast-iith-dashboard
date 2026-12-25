@@ -1,4 +1,3 @@
-import { popToRoot } from "@raycast/api";
 import { showFailureToast } from "@raycast/utils";
 import { AuthError, DishaError, OffCampusError } from "./api";
 import { clearSession } from "./session";
@@ -15,8 +14,9 @@ export function errorMessage(e: unknown): string {
 /** Shows a failure toast (with optional Retry action). An ended login returns the command to login. */
 export async function showError(title: string, e: unknown, onRetry?: () => void) {
   if (e instanceof AuthError) {
+    // Clearing the session notifies <Authenticated> to render the inline OTP form without
+    // ejecting the user back to Raycast Root Search (which popToRoot() would do).
     await clearSession();
-    await popToRoot();
     await showFailureToast(e, { title, message: errorMessage(e) });
     return;
   }

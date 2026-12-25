@@ -76,7 +76,7 @@ export function formatRouteName(raw: string, kind: RouteKind): string {
   const cleaned = raw.replace(/\s+/g, " ").trim();
   if (!cleaned) return "Route";
   if (kind === "city") {
-    return cleaned
+    const joined = cleaned
       .split(/\s*-\s*/)
       .filter(Boolean)
       .map((part) => {
@@ -84,8 +84,12 @@ export function formatRouteName(raw: string, kind: RouteKind): string {
         return mapped ?? part[0].toUpperCase() + part.slice(1);
       })
       .join(" → ");
+    return joined || "Route";
   }
-  return cleaned.replace(/\s+to\s+/gi, " → ").replace(/\s*-\s*/g, " → ");
+  if (/\s+to\s+/i.test(cleaned)) {
+    return cleaned.replace(/\s+to\s+/gi, " → ");
+  }
+  return cleaned.replace(/\s+-\s+/g, " → ");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -168,24 +172,34 @@ async function fetchJson(endpoint: string): Promise<unknown> {
 
 /**
  * Fetches campus/EV and city bus schedules in parallel and updates the dedicated "bus" cache.
- * Preserves previously cached data for either half on partial failure.
+ * Preserves previously cached data for either half on partial failure, and avoids locking in
+ * empty/malformed responses or missing halves for 24 hours.
  */
 export async function refreshBusSchedule(): Promise<CachedBusSchedule> {
-  const prev = readBusSchedule()?.schedule;
+  const prev = readBusSchedule();
   const [transportRes, cityRes] = await Promise.allSettled([fetchJson(TRANSPORT_URL), fetchJson(CITY_BUS_URL)]);
 
-  if (transportRes.status === "rejected" && cityRes.status === "rejected") {
-    throw transportRes.reason instanceof Error ? transportRes.reason : new Error("Unable to load bus schedule.");
+  const parsedTransport = transportRes.status === "fulfilled" ? parseTransportResponse(transportRes.value) : undefined;
+  const transportValid = !!parsedTransport && (parsedTransport.campus.length > 0 || parsedTransport.ev.length > 0);
+  const parsedCity = cityRes.status === "fulfilled" ? parseCityBusResponse(cityRes.value) : undefined;
+  const cityValid = !!parsedCity && parsedCity.length > 0;
+
+  if (!transportValid && !cityValid) {
+    if (transportRes.status === "rejected" && transportRes.reason instanceof Error) throw transportRes.reason;
+    if (cityRes.status === "rejected" && cityRes.reason instanceof Error) throw cityRes.reason;
+    throw new Error("Bus schedule response was unreadable.");
   }
 
-  const transport =
-    transportRes.status === "fulfilled"
-      ? parseTransportResponse(transportRes.value)
-      : { campus: prev?.campus ?? [], ev: prev?.ev ?? [] };
-  const city = cityRes.status === "fulfilled" ? parseCityBusResponse(cityRes.value) : (prev?.city ?? []);
-
-  const schedule: BusSchedule = { campus: transport.campus, ev: transport.ev, city };
-  const entry: CachedBusSchedule = { schedule, fetchedAt: Date.now() };
+  const schedule: BusSchedule = {
+    campus: transportValid ? parsedTransport.campus : (prev?.schedule.campus ?? []),
+    ev: transportValid ? parsedTransport.ev : (prev?.schedule.ev ?? []),
+    city: cityValid ? parsedCity : (prev?.schedule.city ?? []),
+  };
+  // Only stamp a full 24h TTL when both halves succeeded; partial failures stay stale so the next open retries.
+  const entry: CachedBusSchedule = {
+    schedule,
+    fetchedAt: transportValid && cityValid ? Date.now() : 0,
+  };
   saveBusSchedule(entry);
   return entry;
 }

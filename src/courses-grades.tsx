@@ -21,7 +21,17 @@ import { CourseDetail, CourseDetailScreen } from "./components/CourseDetail";
 import { web } from "./lib/api";
 import { courseType } from "./lib/course-type";
 import { errorMessage } from "./lib/errors";
-import { cleanInstructorName, courseName, creditsShort, creditsText, plural, roomName, slotName } from "./lib/format";
+import {
+  courseCategory,
+  courseInstructors,
+  courseName,
+  creditsShort,
+  creditsText,
+  formatDateTime,
+  plural,
+  roomName,
+  slotName,
+} from "./lib/format";
 import {
   AcademicSummary,
   GradedCourse,
@@ -87,7 +97,7 @@ function CoursesAndGrades() {
     error,
     revalidate: reload,
   } = useDisha(
-    async (account: string) => {
+    async function loadGradesView(account: string) {
       const force = forceRefresh.current;
       forceRefresh.current = false;
       return loadCoursesAndGrades(account, force);
@@ -99,12 +109,7 @@ function CoursesAndGrades() {
         if (savedCoursesAt) {
           void showToast({
             title: "Using Saved Courses",
-            message: new Date(savedCoursesAt).toLocaleString("en-IN", {
-              day: "numeric",
-              month: "short",
-              hour: "2-digit",
-              minute: "2-digit",
-            }),
+            message: formatDateTime(new Date(savedCoursesAt).toISOString()),
           });
         }
       },
@@ -123,7 +128,7 @@ function CoursesAndGrades() {
   const summary = buildAcademicSummary(courses, allSemesters);
 
   const typeNames = [
-    ...new Set(courses.map((c) => courseType(c.elective_type).label).filter(Boolean)),
+    ...new Set(courses.map((c) => courseType(courseCategory(c)).label).filter(Boolean)),
   ].sort() as string[];
   const periodList = allSemesters.map((s) => s.period);
 
@@ -139,9 +144,13 @@ function CoursesAndGrades() {
   });
 
   const showOverall = summary.cgpa !== undefined && !filterSemester && !filterType;
+  const showOverallSection =
+    !!data && !filterSemester && !filterType && courses.length > 0 && (showOverall || visibleSemesters.length > 0);
   const hasAnyItems =
-    showOverall ||
-    visibleSemesters.some((s) => s.registeredCourses.length > 0 || s.courses.length > 0 || !s.loaded || !s.visible);
+    showOverallSection ||
+    visibleSemesters.some(
+      (s) => s.registeredCourses.length > 0 || s.courses.length > 0 || (s.started && (!s.loaded || !s.visible)),
+    );
   const toggleDetailAction = (
     <Action
       title={showsDetail ? "Hide Inline Details" : "Show Inline Details"}
@@ -217,7 +226,7 @@ function CoursesAndGrades() {
         />
       )}
 
-      {data && !filterSemester && !filterType && courses.length > 0 && (
+      {showOverallSection && (
         <List.Section title="Overall">
           {showOverall && (
             <List.Item
@@ -273,7 +282,17 @@ function CoursesAndGrades() {
               }
             />
           )}
-          <DegreeRow roll={roll} source={data} detail={showsDetail} />
+          <DegreeRow
+            roll={roll}
+            source={data}
+            detail={showsDetail}
+            actions={
+              <>
+                <ActionPanel.Section title="View">{toggleDetailAction}</ActionPanel.Section>
+                <CommonActions url={web.grades} onRefresh={revalidate} />
+              </>
+            }
+          />
         </List.Section>
       )}
 
@@ -297,7 +316,7 @@ function CoursesAndGrades() {
 
         if (s.registeredCourses.length > 0) {
           for (const c of s.registeredCourses) {
-            if (filterType && courseType(c.elective_type).label !== filterType) continue;
+            if (filterType && courseType(courseCategory(c)).label !== filterType) continue;
             seen.add(c.course_code);
             rows.push({
               key: c.id,
@@ -313,7 +332,7 @@ function CoursesAndGrades() {
         // Include any graded/awaited entry whose code wasn't in my-courses.
         for (const g of s.courses) {
           if (seen.has(g.code)) continue;
-          if (filterType && courseType(g.course?.elective_type).label !== filterType) continue;
+          if (filterType && courseType(courseCategory(g.course)).label !== filterType) continue;
           seen.add(g.code);
           rows.push({
             key: `${s.period}-${g.code}`,
@@ -336,7 +355,7 @@ function CoursesAndGrades() {
           });
         }
 
-        const showStatusBanner = !filterType && s.started && (!s.loaded || (!s.visible && s.feedbackBlocking > 0));
+        const showStatusBanner = !filterType && s.started && (!s.loaded || !s.visible);
         if (rows.length === 0 && !showStatusBanner) return null;
 
         return (
@@ -367,32 +386,49 @@ function CoursesAndGrades() {
                       onAction={revalidate}
                     />
                     <Action.OpenInBrowser url={web.grades} />
+                    <ActionPanel.Section title="View">{toggleDetailAction}</ActionPanel.Section>
                     <CommonActions />
                   </ActionPanel>
                 }
               />
             )}
-            {!filterType && s.started && s.loaded && !s.visible && s.feedbackBlocking > 0 && (
+            {!filterType && s.started && s.loaded && !s.visible && (
               <List.Item
                 icon={{
                   value: icons.gradesHidden,
-                  tooltip: "Grades hidden until feedback is submitted",
+                  tooltip:
+                    s.feedbackBlocking > 0
+                      ? "Grades hidden until feedback is submitted"
+                      : "Grades are currently hidden in Disha",
                 }}
                 title="Grades Hidden"
-                subtitle={showsDetail ? undefined : `${plural(s.feedbackBlocking, "feedback form")} pending`}
+                subtitle={
+                  showsDetail
+                    ? undefined
+                    : s.feedbackBlocking > 0
+                      ? `${plural(s.feedbackBlocking, "feedback form")} pending`
+                      : "Not released in Disha"
+                }
                 detail={
                   <List.Item.Detail
-                    markdown={`Submit ${plural(s.feedbackBlocking, "feedback form")} to view your **${periodTitle(s.period)}** grades.`}
+                    markdown={
+                      s.feedbackBlocking > 0
+                        ? `Submit ${plural(s.feedbackBlocking, "feedback form")} to view your **${periodTitle(s.period)}** grades.`
+                        : `Grades for **${periodTitle(s.period)}** are currently hidden in Disha.`
+                    }
                   />
                 }
                 actions={
                   <ActionPanel title={periodTitle(s.period)}>
-                    <Action
-                      title="Fill Course Feedback"
-                      icon={Icon.SpeechBubble}
-                      onAction={() => openFeedbackFor(s.period)}
-                    />
-                    <Action.OpenInBrowser url={web.feedback} />
+                    {s.feedbackBlocking > 0 && (
+                      <Action
+                        title="Fill Course Feedback"
+                        icon={Icon.SpeechBubble}
+                        onAction={() => openFeedbackFor(s.period)}
+                      />
+                    )}
+                    <Action.OpenInBrowser url={s.feedbackBlocking > 0 ? web.feedback : web.grades} />
+                    <ActionPanel.Section title="View">{toggleDetailAction}</ActionPanel.Section>
                     <CommonActions onRefresh={revalidate} />
                   </ActionPanel>
                 }
@@ -401,13 +437,9 @@ function CoursesAndGrades() {
             {rows.map((r) => {
               const c = r.course;
               const slot = slotName(c?.slot);
-              const people = c
-                ? ([
-                    ...new Set(
-                      [c.instructor_name, c.coordinator_name, c.faculty_name].map(cleanInstructorName).filter(Boolean),
-                    ),
-                  ] as string[])
-                : [];
+              const people = courseInstructors(c);
+              const category = courseCategory(c);
+              const typeLabel = courseType(category).label;
               const rooms = c
                 ? ([...new Set((c.slot_blocks ?? []).map((b) => roomName(b.location)).filter(Boolean))] as string[])
                 : [];
@@ -432,8 +464,10 @@ function CoursesAndGrades() {
                   subtitle={showsDetail ? undefined : r.code}
                   keywords={[
                     r.code,
+                    periodTitle(s.period),
                     ...(letter ? [letter] : []),
-                    ...(c?.elective_type ? [c.elective_type] : []),
+                    ...(category ? [category] : []),
+                    ...(typeLabel && typeLabel !== category ? [typeLabel] : []),
                     ...people,
                     ...rooms,
                     ...(slot ? [slot] : []),

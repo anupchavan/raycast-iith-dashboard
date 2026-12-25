@@ -1,6 +1,18 @@
 import { DegreeAction } from "./components/DegreeProgress";
-import { Action, ActionPanel, Alert, Color, Icon, Keyboard, List, Toast, confirmAlert, showToast } from "@raycast/api";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Action,
+  ActionPanel,
+  Alert,
+  Color,
+  Icon,
+  Keyboard,
+  List,
+  Toast,
+  confirmAlert,
+  showToast,
+  useNavigation,
+} from "@raycast/api";
+import { ComponentProps, useEffect, useMemo, useRef, useState } from "react";
 import { useCachedState } from "@raycast/utils";
 import { Authenticated, useProfile } from "./components/Authenticated";
 import { AddCourse } from "./components/AddCourse";
@@ -10,6 +22,8 @@ import { courseType, shortType } from "./lib/course-type";
 import { AuthError, web } from "./lib/api";
 import { errorMessage, showError } from "./lib/errors";
 import {
+  courseCategory,
+  courseInstructors,
   courseName,
   creditsShort,
   classTime,
@@ -22,11 +36,11 @@ import {
   slotName,
 } from "./lib/format";
 import { useDisha } from "./lib/hooks";
-import { periodTitle } from "./lib/periods";
+import { periodKey, periodTitle } from "./lib/periods";
 import { icons } from "./lib/icons";
 import { cachedBaskets, loadOfferings } from "./lib/offerings";
 import { sameItems } from "./lib/replace-course";
-import { api } from "./lib/session";
+import { api, getProfile } from "./lib/session";
 import { ClassMeeting, classes, meetingsFromCourses } from "./lib/timetable";
 import {
   CurrentPeriod,
@@ -94,13 +108,15 @@ async function load(roll: string, chosen: string) {
   };
 
   const cachedPeriods: CachedRegistrationPeriod[] = [{ period: name, windows, listedOpen: !!entry }];
+  const seenPeriods = new Set([name]);
   for (const o of open) {
     const other = o.period_name?.trim();
-    if (other && other !== name) {
+    if (other && !seenPeriods.has(other)) {
+      seenPeriods.add(other);
       cachedPeriods.push({ period: other, windows: o.segment_windows ?? [], listedOpen: true });
     }
   }
-  saveRegistrationDeadlines(cachedPeriods);
+  if (getProfile()?.roll === roll) saveRegistrationDeadlines(cachedPeriods);
 
   const [courses, draft, tt] = await Promise.all([
     d.myCourses(),
@@ -133,7 +149,10 @@ async function load(roll: string, chosen: string) {
     /** Course code to the semester it was taken in, for every course from an earlier semester. */
     takenBefore: Object.fromEntries(
       courses
-        .filter((c) => c.period_name?.trim() && c.period_name.trim() !== name)
+        .filter((c) => {
+          const p = c.period_name?.trim();
+          return p && p !== name && periodKey(p) < periodKey(name);
+        })
         .map((c) => [c.course_code, c.period_name.trim()]),
     ) as Record<string, string>,
   };
@@ -153,12 +172,12 @@ function Registration() {
   const pending = data?.pending ?? [];
   const submitTitle = pending.length === 1 ? "Submit Pending Change" : `Submit ${pending.length} Pending Changes`;
   // A dropped course is already registered, so its type comes from the course list, as in the Timetable.
+  const registeredFor = (x: DraftItem) =>
+    registered.find(
+      (c) => (x.offering_id && c.offering_id === x.offering_id) || (x.course_code && c.course_code === x.course_code),
+    );
   const typeOf = (x: DraftItem) =>
-    isDrop(x)
-      ? courseType(
-          registered.find((c) => c.offering_id === x.offering_id || c.course_code === x.course_code)?.elective_type,
-        ).label
-      : basketLabel(x.basket_id);
+    isDrop(x) ? courseType(courseCategory(registeredFor(x))).label : basketLabel(x.basket_id);
   const basketLabel = (id?: string) => {
     const label = id ? cachedBaskets(roll, period)?.find((b) => b.id === id)?.label : undefined;
     return label && shortType(label);
@@ -205,25 +224,25 @@ function Registration() {
 
   // Serialize mutations so two rapid presses cannot race.
   const busy = useRef(false);
-  async function once(fn: () => Promise<void>) {
-    if (busy.current) return;
+  async function once(fn: () => Promise<boolean>): Promise<boolean> {
+    if (busy.current) return false;
     busy.current = true;
     try {
-      await fn();
+      return await fn();
     } finally {
       busy.current = false;
     }
   }
 
-  async function queueDrop(c: MyCourse) {
-    if (!c.offering_id) return;
+  async function queueDrop(c: MyCourse): Promise<boolean> {
+    if (!c.offering_id) return false;
     const confirmed = await confirmAlert({
       title: `Drop ${c.course_code}?`,
       message: `${courseName(c.course_name)} stays on your timetable until you submit Pending Changes.`,
       icon: { source: Icon.MinusCircle, tintColor: Color.Red },
       primaryAction: { title: "Queue Drop", style: Alert.ActionStyle.Destructive },
     });
-    if (!confirmed) return;
+    if (!confirmed) return false;
 
     const toast = await showToast({ style: Toast.Style.Animated, title: `Queueing Drop of ${c.course_code}` });
     try {
@@ -237,19 +256,21 @@ function Registration() {
         toast.style = Toast.Style.Failure;
         toast.title = `Unable to drop ${c.course_code}`;
         toast.message = failed || res.validation?.message || undefined;
-        return;
+        return false;
       }
       toast.style = Toast.Style.Success;
       toast.title = `Pending drop for ${c.course_code}`;
       toast.message = "Submit Pending Changes to confirm";
+      return true;
     } catch (e) {
       await toast.hide();
       await showError(`Unable to drop ${c.course_code}`, e);
+      return false;
     }
   }
 
-  async function discard(x: DraftItem) {
-    if (!x.id) return;
+  async function discard(x: DraftItem): Promise<boolean> {
+    if (!x.id) return false;
     const label = x.course_code || courseName(x.course_name) || "this course";
     const confirmed = await confirmAlert({
       title: `Discard Pending ${isDrop(x) ? "Drop" : "Add"}?`,
@@ -257,7 +278,7 @@ function Registration() {
       icon: { source: Icon.Trash, tintColor: Color.Red },
       primaryAction: { title: "Discard", style: Alert.ActionStyle.Destructive },
     });
-    if (!confirmed) return;
+    if (!confirmed) return false;
 
     const toast = await showToast({ style: Toast.Style.Animated, title: "Discarding Change" });
     try {
@@ -267,23 +288,37 @@ function Registration() {
       toast.style = Toast.Style.Success;
       toast.title = "Discarded Change";
       toast.message = x.course_code ?? undefined;
+      return true;
     } catch (e) {
       await toast.hide();
       await showError("Unable to discard change", e);
+      return false;
     }
   }
 
-  async function submit() {
+  async function submit(): Promise<boolean> {
     // Disha applies whatever is queued on its side, so re-read the live draft before confirming.
     let queued: DraftItem[];
     try {
-      queued = (await api(roll).draft(period)).pending ?? [];
+      const live = await api(roll).draft(period);
+      if (live.period_name?.trim() !== period) {
+        await showToast({
+          style: Toast.Style.Failure,
+          title: "Registration period changed",
+          message: "Refresh and review Pending Changes before submitting.",
+        });
+        void revalidate();
+        return false;
+      }
+      queued = live.pending ?? [];
     } catch (e) {
-      return showError("Unable to check pending changes", e);
+      await showError("Unable to check pending changes", e);
+      return false;
     }
     if (queued.length === 0) {
       await showToast({ style: Toast.Style.Failure, title: "No pending changes" });
-      return revalidate();
+      void revalidate();
+      return false;
     }
     const drops = queued.some(isDrop);
     const confirmed = await confirmAlert({
@@ -297,7 +332,7 @@ function Registration() {
         style: drops ? Alert.ActionStyle.Destructive : Alert.ActionStyle.Default,
       },
     });
-    if (!confirmed) return;
+    if (!confirmed) return false;
 
     const toast = await showToast({ style: Toast.Style.Animated, title: "Submitting Changes" });
     try {
@@ -308,20 +343,23 @@ function Registration() {
         toast.title = "Pending changes updated elsewhere";
         toast.message = "Review the updated list before submitting.";
         await revalidate();
-        return;
+        return false;
       }
       const res: SubmitResult = await mutate(api(roll).submitDraft(period));
       if (!res.ok) {
         toast.style = Toast.Style.Failure;
         toast.title = "Unable to submit changes";
-        return;
+        toast.message = res.submission?.summary ?? undefined;
+        return false;
       }
       toast.style = Toast.Style.Success;
       toast.title = "Submitted Changes";
       toast.message = res.submission?.summary ?? undefined;
+      return true;
     } catch (e) {
       await toast.hide();
       await showError("Unable to submit changes", e);
+      return false;
     }
   }
 
@@ -362,14 +400,18 @@ function Registration() {
       <Action.Push title="Browse Course Catalog" icon={Icon.PlusCircle} shortcut={shortcut} target={addTarget("")} />
     ) : null;
 
-  const submitAction = pending.length ? (
-    <Action
-      title={submitTitle}
-      icon={Icon.Upload}
-      shortcut={Keyboard.Shortcut.Common.Save}
-      onAction={() => once(submit)}
-    />
-  ) : null;
+  const makeSubmitAction = (onDone?: () => void) =>
+    pending.length ? (
+      <Action
+        title={submitTitle}
+        icon={Icon.Upload}
+        shortcut={Keyboard.Shortcut.Common.Save}
+        onAction={async () => {
+          if (await once(submit)) onDone?.();
+        }}
+      />
+    ) : null;
+  const submitAction = makeSubmitAction();
 
   const deadlinesAction =
     windows.length > 0 ? (
@@ -420,14 +462,16 @@ function Registration() {
     ...(canAdd ? [] : [windowState]),
   ].join(" · ");
 
-  const discardAction = (x: DraftItem) =>
+  const discardAction = (x: DraftItem, onDone?: () => void) =>
     x.id ? (
       <Action
         title={isDrop(x) ? "Discard Pending Drop" : "Discard Pending Add"}
         icon={Icon.Trash}
         style={Action.Style.Destructive}
         shortcut={Keyboard.Shortcut.Common.Remove}
-        onAction={() => once(() => discard(x))}
+        onAction={async () => {
+          if (await once(() => discard(x))) onDone?.();
+        }}
       />
     ) : null;
 
@@ -509,6 +553,14 @@ function Registration() {
           {pending.map((x, i) => {
             const title = courseName(x.course_name) || x.course_code || "Course";
             const drop = isDrop(x);
+            const offering = offeringOf(x.offering_id);
+            const matchedCourse = drop ? registeredFor(x) : undefined;
+            const room =
+              roomName(x.location ?? offering?.location) ??
+              (matchedCourse?.slot_blocks ?? []).map((b) => roomName(b.location)).find(Boolean);
+            const slot = slotName(offering?.slot_code ?? matchedCourse?.slot);
+            const typeLabel = typeOf(x);
+            const instructors = courseInstructors(matchedCourse);
             return (
               <List.Item
                 key={x.id ?? i}
@@ -519,18 +571,25 @@ function Registration() {
                 }
                 title={title}
                 subtitle={showsDetail ? undefined : (x.course_code ?? undefined)}
-                keywords={[x.course_code ?? "", drop ? "drop" : "add"].filter(Boolean)}
+                keywords={[
+                  x.course_code ?? "",
+                  drop ? "drop" : "add",
+                  typeLabel ?? "",
+                  slot ?? "",
+                  room ?? "",
+                  ...instructors,
+                ].filter(Boolean)}
                 accessories={
                   showsDetail
                     ? undefined
                     : [
-                        { text: typeOf(x) ?? "–", tooltip: "Type" },
+                        { text: typeLabel ?? "–", tooltip: "Type" },
                         x.credits != null
                           ? { text: creditsShort(x.credits), tooltip: creditsText(x.credits) }
                           : { text: "–", tooltip: "Credits" },
                       ]
                 }
-                detail={<PendingDetail item={x} basket={typeOf(x)} offering={offeringOf(x.offering_id)} />}
+                detail={<PendingDetail item={x} basket={typeLabel} offering={offering} />}
                 actions={
                   <ActionPanel title={x.course_code ?? title}>
                     {submitAction}
@@ -538,27 +597,33 @@ function Registration() {
                       title="Show Course Details"
                       icon={Icon.Sidebar}
                       target={
-                        <CourseDetailScreen
+                        <PoppingCourseDetail
+                          course={matchedCourse}
                           fallbackCode={x.course_code ?? undefined}
                           fallbackName={title}
-                          fallbackRoom={roomName(x.location)}
+                          fallbackRoom={room}
                           fallbackCredits={x.credits}
-                          fallbackType={typeOf(x)}
-                          fallbackSlot={slotName(offeringOf(x.offering_id)?.slot_code)}
-                          fallbackSegments={segmentsText(offeringOf(x.offering_id)?.segment_code)}
-                          fallbackTimes={(offeringOf(x.offering_id)?.slot_time_range ?? "")
+                          fallbackType={typeLabel}
+                          fallbackSlot={slot}
+                          fallbackSegments={segmentsText(offering?.segment_code)}
+                          fallbackTimes={(offering?.slot_time_range ?? "")
                             .split(";")
                             .filter((t) => /\d/.test(t))
                             .map((t) => classTime(t))}
                           note={`*Pending ${drop ? "drop" : "add"}. Submit Pending Changes to apply.*`}
                           portalUrl={web.registration}
-                          actions={submitAction}
-                          destructiveActions={discardAction(x)}
+                          renderActions={(pop) => makeSubmitAction(pop)}
+                          renderDestructiveActions={(pop) => discardAction(x, pop)}
                         />
                       }
                     />
                     {x.course_code && <CopyCourseCodeAction code={x.course_code} />}
-                    <CopyCourseActions name={title} room={roomName(x.location)} omitCode />
+                    <CopyCourseActions
+                      name={title}
+                      room={room}
+                      instructor={instructors.join(", ") || undefined}
+                      omitCode
+                    />
                     <ActionPanel.Section title="Registration">
                       {browseAction(Keyboard.Shortcut.Common.New)}
                       {deadlinesAction}
@@ -612,32 +677,52 @@ function Registration() {
               ? pending.find((x) => isDrop(x) && x.offering_id === c.offering_id)
               : undefined;
             const alreadyDropping = !!dropItem;
-            // An explicit per-course window wins; a period listed as open without windows allows drops.
+            // An explicit per-course window wins; otherwise check matching segment window or open period.
+            const segWindow = c.segment_code ? windows.find((w) => w.segment_code === c.segment_code) : undefined;
+            const effectiveWindow = c.windows ?? segWindow;
             const canDrop =
               !!c.offering_id &&
               !alreadyDropping &&
-              (c.windows ? Boolean(c.windows.drop_open || c.windows.registration_open) : noWindows);
+              (effectiveWindow
+                ? Boolean(effectiveWindow.drop_open || effectiveWindow.registration_open)
+                : noWindows || windows.some((w) => w.drop_open || w.registration_open));
             const showDeadlines = JSON.stringify(deadlines(c.windows)) !== usualDeadlines;
             const name = courseName(c.course_name);
-            const room = roomName(c.slot_blocks?.[0]?.location);
+            const rooms = [
+              ...new Set((c.slot_blocks ?? []).map((b) => roomName(b.location)).filter(Boolean)),
+            ] as string[];
+            const room = rooms[0];
+            const instructors = courseInstructors(c);
+            const category = courseCategory(c);
             const slot = slotName(c.slot);
-            const destructive = dropItem ? (
-              discardAction(dropItem)
-            ) : canDrop ? (
-              <Action
-                title="Drop Course"
-                icon={Icon.MinusCircle}
-                style={Action.Style.Destructive}
-                shortcut={Keyboard.Shortcut.Common.Remove}
-                onAction={() => once(() => queueDrop(c))}
-              />
-            ) : null;
+            const makeDestructive = (onDone?: () => void) =>
+              dropItem ? (
+                discardAction(dropItem, onDone)
+              ) : canDrop ? (
+                <Action
+                  title="Drop Course"
+                  icon={Icon.MinusCircle}
+                  style={Action.Style.Destructive}
+                  shortcut={Keyboard.Shortcut.Common.Remove}
+                  onAction={async () => {
+                    if (await once(() => queueDrop(c))) onDone?.();
+                  }}
+                />
+              ) : null;
+            const destructive = makeDestructive();
             return (
               <List.Item
                 key={c.id}
                 title={name}
                 subtitle={showsDetail ? undefined : c.course_code}
-                keywords={[c.course_code, c.elective_type ?? ""].filter(Boolean)}
+                keywords={[
+                  c.course_code,
+                  category,
+                  courseType(category).label ?? "",
+                  slot ?? "",
+                  ...rooms,
+                  ...instructors,
+                ].filter(Boolean)}
                 accessories={
                   showsDetail
                     ? undefined
@@ -656,16 +741,22 @@ function Registration() {
                       title="Show Course Details"
                       icon={Icon.Sidebar}
                       target={
-                        <CourseDetailScreen
+                        <PoppingCourseDetail
                           course={c}
                           portalUrl={web.registration}
                           note={alreadyDropping ? "*Pending drop, not submitted yet.*" : undefined}
-                          destructiveActions={destructive}
+                          renderDestructiveActions={(pop) => makeDestructive(pop)}
                         />
                       }
                     />
                     <CopyCourseCodeAction code={c.course_code} />
-                    <CopyCourseActions code={c.course_code} name={name} room={room} omitCode />
+                    <CopyCourseActions
+                      code={c.course_code}
+                      name={name}
+                      room={room}
+                      instructor={instructors.join(", ") || undefined}
+                      omitCode
+                    />
                     {registrationSection}
                     {toggleDetailAction}
                     {destructive && <ActionPanel.Section>{destructive}</ActionPanel.Section>}
@@ -678,6 +769,24 @@ function Registration() {
         </List.Section>
       )}
     </List>
+  );
+}
+
+function PoppingCourseDetail({
+  renderActions,
+  renderDestructiveActions,
+  ...props
+}: Omit<ComponentProps<typeof CourseDetailScreen>, "actions" | "destructiveActions"> & {
+  renderActions?: (pop: () => void) => ComponentProps<typeof CourseDetailScreen>["actions"];
+  renderDestructiveActions?: (pop: () => void) => ComponentProps<typeof CourseDetailScreen>["destructiveActions"];
+}) {
+  const { pop } = useNavigation();
+  return (
+    <CourseDetailScreen
+      {...props}
+      actions={renderActions?.(pop)}
+      destructiveActions={renderDestructiveActions?.(pop)}
+    />
   );
 }
 
@@ -731,6 +840,7 @@ function DeadlinesView({ period, windows }: { period: string; windows: SegmentWi
             <List.Item
               key={g.key}
               title={g.segmentsLabel}
+              keywords={[g.state.status, g.state.detail ?? ""].filter(Boolean)}
               accessories={[{ text: g.state.status }]}
               detail={
                 <List.Item.Detail

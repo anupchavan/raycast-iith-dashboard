@@ -27,7 +27,8 @@ import {
   visibleCampusRoutes,
 } from "./lib/bus";
 import { clock, formatDate, formatMinutes } from "./lib/format";
-import { periodRange, semesterLabel } from "./lib/periods";
+import { semesterLabel } from "./lib/periods";
+import { isCurrentAccountCached } from "./lib/session";
 import {
   ClassMeeting,
   DAYS,
@@ -37,6 +38,7 @@ import {
   meetingsOnDay,
   nowInIndia,
   readWeek,
+  teachingRange,
   upNext,
 } from "./lib/timetable";
 
@@ -81,7 +83,7 @@ export default function Command() {
   });
   const busSchedule = busQuery.data?.schedule ?? initialBus?.schedule;
 
-  const week = readWeek();
+  const week = isCurrentAccountCached() ? readWeek() : undefined;
   const now = nowInIndia();
   const campusBuses = busSchedule ? visibleCampusRoutes(busSchedule, now) : [];
   const cityBuses = busSchedule ? cityBusRoutes(busSchedule, now) : [];
@@ -180,7 +182,7 @@ export default function Command() {
         <MenuBarExtra.Section title={semesterLabel(week.period, week.semester)}>
           <MenuBarExtra.Item
             title={(() => {
-              const range = periodRange(week.period);
+              const range = teachingRange(week.period);
               if (!range) return "No classes scheduled";
               const ts = now.instant.getTime();
               if (ts < range.start.getTime()) return `Starts ${formatDate(range.start.toISOString())}`;
@@ -245,10 +247,37 @@ export default function Command() {
               </MenuBarExtra.Submenu>
             </MenuBarExtra.Section>
           )}
+
+          {!next && !todayClasses.length && !tomorrowClasses.length && (
+            <MenuBarExtra.Section title={semesterLabel(week.period, week.semester)}>
+              <MenuBarExtra.Item
+                title={(() => {
+                  const range = teachingRange(week.period);
+                  const ts = now.instant.getTime();
+                  if (range && ts < range.start.getTime()) return `Starts ${formatDate(range.start.toISOString())}`;
+                  if (range && ts > range.end.getTime()) return `Ended ${formatDate(range.end.toISOString())}`;
+                  return "No upcoming classes";
+                })()}
+              />
+              {filtered.length > 0 && (
+                <MenuBarExtra.Submenu title="Preview Weekly Classes" icon={Icon.Calendar}>
+                  {DAYS.map((dayName, idx) => {
+                    const dayList = filtered.filter((c) => c.day === idx);
+                    if (!dayList.length) return null;
+                    return (
+                      <MenuBarExtra.Section key={dayName} title={dayName}>
+                        {dayList.map((c) => renderClassItem(c, false))}
+                      </MenuBarExtra.Section>
+                    );
+                  })}
+                </MenuBarExtra.Submenu>
+              )}
+            </MenuBarExtra.Section>
+          )}
         </>
       )}
 
-      {(busSchedule || busQuery.isLoading || busQuery.error) && (
+      {(campusBuses.length > 0 || cityBuses.length > 0 || busQuery.isLoading || busQuery.error) && (
         <MenuBarExtra.Section title="Next Bus">
           {!busSchedule && busQuery.isLoading ? <MenuBarExtra.Item title="Loading bus schedule…" /> : null}
           {!busSchedule && !busQuery.isLoading && busQuery.error ? (

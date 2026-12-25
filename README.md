@@ -13,8 +13,11 @@ Use IIT Hyderabad's Disha student portal (`pulse.iith.ac.in`) directly from Rayc
 - **Courses & Grades**: Browse all your courses and letter grades across every semester in one place, with SGPA, CGPA, a pushed Academic Summary screen (semester progression, grade distribution, credits by category), course-type and semester filters, and a toggleable inline details pane (`⌘Y`).
 - **Register for Courses**: Inspect registered courses and pending draft changes, browse the semester catalog with live timetable conflict detection, check segment-by-segment registration deadlines and activity history, and confirm every add, drop, discard, or submission before it reaches Disha.
 - **Course Feedback**: Rate courses and instructors so Disha releases your semester grades.
+- **Hostel & Mess Fees**: Check the outstanding balance and individual charges by billing period. Transaction History works independently of current charges and lists hostel and mess payments returned by Pulse across billing periods. Older payments made elsewhere may be missing. Open the fee page or a paid transaction’s receipt in Pulse. You may need to sign in again in the browser.
 - **Mess Registration**: Choose your mess, dining hall and meal plan, check seat counts and review rebates.
 - **Mess Menu**: Browse meals by dining hall and day. Automatic hall selection uses your saved mess registration.
+
+If your bank has debited a payment but Pulse still shows it as outstanding, allow 1–2 working days for the status to update before considering another payment. Refresh to check Pulse again.
 
 ## Widgets
 

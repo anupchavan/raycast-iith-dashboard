@@ -11,11 +11,12 @@ import {
   useNavigation,
 } from "@raycast/api";
 import { FormValidation, useForm } from "@raycast/utils";
+import { useRef, useState } from "react";
 import { web } from "../lib/api";
 import { errorMessage, showError } from "../lib/errors";
-import { formatDateTime, plural, toDate } from "../lib/format";
+import { formatDateTime, istParts, plural, toDate } from "../lib/format";
 import { useDisha } from "../lib/hooks";
-import { Rebate, RebateSummary, mess, sessionTitle } from "../lib/hostel";
+import { Rebate, RebateSummary, messFor, sessionTitle } from "../lib/hostel";
 import { useProfile } from "./Authenticated";
 import { CommonActions } from "./common";
 
@@ -25,18 +26,24 @@ const DAY_MS = 86_400_000;
 export const daysLeft = (s: RebateSummary) =>
   s.rebate_max_days ? `${s.remaining_days} of ${s.rebate_max_days}` : String(s.remaining_days);
 
-/** Whole days from start to end, both counted, as the portal counts them. */
+/** Whole days from start to end, both counted, as the portal counts them (local DatePicker days). */
 function daySpan(start: Date, end: Date): number {
   const a = Date.UTC(start.getFullYear(), start.getMonth(), start.getDate());
   const b = Date.UTC(end.getFullYear(), end.getMonth(), end.getDate());
   return Math.round((b - a) / DAY_MS) + 1;
 }
 
+/** Whole days between two IST portal timestamps/dates. */
 function rebateDays(r: Rebate): number | undefined {
   if (r.days != null) return r.days;
   const start = toDate(r.start_date);
   const end = toDate(r.end_date);
-  return start && end ? daySpan(start, end) : undefined;
+  if (!start || !end) return undefined;
+  const a = istParts(start);
+  const b = istParts(end);
+  const msA = Date.UTC(a.year, a.month - 1, a.day);
+  const msB = Date.UTC(b.year, b.month - 1, b.day);
+  return Math.round((msB - msA) / DAY_MS) + 1;
 }
 
 /** yyyy-MM-dd from the date picked, read in the Mac's own calendar day. */
@@ -56,11 +63,12 @@ function statusOf(r: Rebate): string {
 }
 
 async function loadRebates(roll: string): Promise<RebateSummary & { roll: string }> {
-  return { roll, ...(await mess.rebates()) };
+  return { roll, ...(await messFor(roll).rebates()) };
 }
 
 export function RebatesView() {
   const { roll } = useProfile();
+  const [searchText, setSearchText] = useState("");
   const { data, error, isLoading, revalidate } = useDisha(loadRebates, [roll], {
     failureTitle: "Unable to load rebates",
   });
@@ -69,13 +77,14 @@ export function RebatesView() {
   // Pending requests first, then the rest, newest first; the status column says which is which.
   const requests = [...rebates.filter(isPending), ...rebates.filter((r) => !isPending(r))];
   const left = data?.remaining_days;
-  const canApply = left == null || left > 0;
+  const minDays = data?.rebate_min_days ?? 1;
+  const canApply = left == null || left >= minDays;
 
   const applyAction = data && canApply && (
     <Action.Push
       title="Apply for Rebate"
       icon={Icon.Plus}
-      target={<RebateForm summary={data} onApplied={revalidate} />}
+      target={<RebateForm roll={roll} summary={data} onApplied={revalidate} />}
     />
   );
 
@@ -94,6 +103,7 @@ export function RebatesView() {
         key={r.id ?? `${r.start_date}-${i}`}
         title={sessionTitle(r)}
         subtitle={r.reason}
+        keywords={[r.reason ?? "", status, r.start_date, r.end_date].filter(Boolean)}
         accessories={[
           days != null ? { text: `${days} d`, tooltip: plural(days, "day") } : { text: "–" },
           {
@@ -107,7 +117,13 @@ export function RebatesView() {
   };
 
   return (
-    <List isLoading={isLoading} navigationTitle="Mess Rebates" searchBarPlaceholder="Search rebates">
+    <List
+      isLoading={isLoading}
+      navigationTitle="Mess Rebates"
+      searchBarPlaceholder="Search rebates"
+      searchText={searchText}
+      onSearchTextChange={setSearchText}
+    >
       {error && !data ? (
         <List.EmptyView
           icon={Icon.ExclamationMark}
@@ -120,9 +136,16 @@ export function RebatesView() {
             </ActionPanel>
           }
         />
-      ) : (
+      ) : searchText.trim() ? (
+        <List.EmptyView
+          icon={Icon.MagnifyingGlass}
+          title="No Matching Rebates"
+          description={`No rebates match "${searchText.trim()}".`}
+          actions={actions}
+        />
+      ) : data ? (
         <List.EmptyView icon={Icon.Calendar} title="No Rebates Yet" actions={actions} />
-      )}
+      ) : null}
 
       {data && (
         <List.Section title="This Semester">
@@ -157,9 +180,10 @@ export function RebatesView() {
 
 type Values = { start: Date | null; end: Date | null; reason: string };
 
-function RebateForm(props: { summary: RebateSummary; onApplied: () => void }) {
-  const { summary, onApplied } = props;
+function RebateForm(props: { roll: string; summary: RebateSummary; onApplied: () => void }) {
+  const { roll, summary, onApplied } = props;
   const { pop } = useNavigation();
+  const busy = useRef(false);
   const min = summary.rebate_min_days;
   const max = Math.min(summary.rebate_max_days ?? Infinity, summary.remaining_days ?? Infinity);
 
@@ -169,41 +193,52 @@ function RebateForm(props: { summary: RebateSummary; onApplied: () => void }) {
       start: FormValidation.Required,
       end: (end) => {
         if (!end) return "Pick the last day you'll be away";
-        if (values.start && end < values.start) return "Ends before it starts";
         if (!values.start) return undefined;
         const days = daySpan(values.start, end);
+        if (days < 1) return "Ends before it starts";
         if (min && days < min) return `At least ${plural(min, "day")}`;
         if (Number.isFinite(max) && days > max) return `At most ${plural(max, "day")}`;
       },
-      reason: FormValidation.Required,
+      reason: (v) => (v?.trim() ? undefined : "The item is required"),
     },
     async onSubmit(v) {
-      if (!v.start || !v.end) return false;
-      const days = daySpan(v.start, v.end);
-      const range = sessionTitle({ start_date: isoDay(v.start), end_date: isoDay(v.end) });
-      const ok = await confirmAlert({
-        title: "Apply for Rebate?",
-        message: `${range} (${plural(days, "day")}). The hostel office reviews it.`,
-        primaryAction: { title: "Apply", style: Alert.ActionStyle.Default },
-      });
-      if (!ok) return false;
-      const toast = await showToast({ style: Toast.Style.Animated, title: "Applying for rebate…" });
+      if (!v.start || !v.end || busy.current) return false;
+      busy.current = true;
       try {
-        await mess.requestRebate({ start_date: isoDay(v.start), end_date: isoDay(v.end), reason: v.reason.trim() });
-        toast.style = Toast.Style.Success;
-        toast.title = "Rebate requested";
-        toast.message = range;
-        onApplied();
-        pop();
-      } catch (e) {
-        await toast.hide();
-        await showError("Couldn't apply for the rebate", e);
-        return false;
+        const days = daySpan(v.start, v.end);
+        const range = sessionTitle({ start_date: isoDay(v.start), end_date: isoDay(v.end) });
+        const ok = await confirmAlert({
+          title: "Apply for Rebate?",
+          message: `${range} (${plural(days, "day")}). The hostel office reviews it.`,
+          primaryAction: { title: "Apply", style: Alert.ActionStyle.Default },
+        });
+        if (!ok) return false;
+        const toast = await showToast({ style: Toast.Style.Animated, title: "Applying for rebate…" });
+        try {
+          await messFor(roll).requestRebate({
+            start_date: isoDay(v.start),
+            end_date: isoDay(v.end),
+            reason: v.reason.trim(),
+          });
+          toast.style = Toast.Style.Success;
+          toast.title = "Rebate requested";
+          toast.message = range;
+          onApplied();
+          pop();
+          return true;
+        } catch (e) {
+          await toast.hide();
+          await showError("Couldn't apply for the rebate", e);
+          return false;
+        }
+      } finally {
+        busy.current = false;
       }
     },
   });
 
-  const days = values.start && values.end && values.end >= values.start ? daySpan(values.start, values.end) : undefined;
+  const span = values.start && values.end ? daySpan(values.start, values.end) : undefined;
+  const days = span != null && span >= 1 ? span : undefined;
 
   return (
     <Form

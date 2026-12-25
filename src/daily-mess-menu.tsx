@@ -30,6 +30,7 @@ import {
   readMessMenuCache,
   resolveDiningHall,
 } from "./lib/mess-menu";
+import { isCurrentAccountCached } from "./lib/session";
 import { DAYS, nowInIndia } from "./lib/timetable";
 
 // The full day's menu from the public IITH Dashboard menu (same daily cache as the Mess Menu widget).
@@ -38,11 +39,11 @@ import { DAYS, nowInIndia } from "./lib/timetable";
 type LaunchContext = { weekday?: string; meal?: MealName };
 
 function dishMarkdown(dish: ParsedDish): string {
-  // The selected row already names the dish, so a photo stands alone, sized to fit above the metadata.
-  const match = matchDishImage(dish.fullName);
+  // Match against dish.name (parenthetical stripped) so "(add-on for biryani)" shows sabzi, not biryani.
+  const match = matchDishImage(dish.name);
   if (match) {
     const url = pathToFileURL(join(environment.assetsPath, "dishes", match.file)).href;
-    return `![${dish.name}](${url}?raycast-height=200)`;
+    return `## ${dish.fullName}\n\n![${dish.name}](${url}?raycast-height=200)`;
   }
   return `## ${dish.fullName}\n\nNo photo for this dish yet.`;
 }
@@ -69,12 +70,17 @@ export default function Command(props: LaunchProps<{ launchContext?: LaunchConte
   const tomorrow = DAYS[(now.day + 1) % 7];
   const active = currentOrNextMeal(now);
   const context = props.launchContext;
-  const initialDay = context?.weekday && DAYS.includes(context.weekday) ? context.weekday : active.weekday;
-  const initialMeal = context?.meal ?? active.meal;
+  const [initial] = useState(() => ({
+    day: context?.weekday && DAYS.includes(context.weekday) ? context.weekday : active.weekday,
+    meal: context?.meal ?? active.meal,
+  }));
 
-  const [weekday, setWeekday] = useState(initialDay);
-  const [hall, setHall] = useState<DiningHall>(resolveDiningHall(diningHall));
+  const [weekday, setWeekday] = useState(initial.day);
+  const effectivePref =
+    diningHall === "UDH" || diningHall === "LDH" ? diningHall : isCurrentAccountCached() ? diningHall : "UDH";
+  const [hall, setHall] = useState<DiningHall>(resolveDiningHall(effectivePref));
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [userMoved, setUserMoved] = useState(false);
 
   // Today's menu already cached: render it and skip the request, so the list doesn't re-render under
   // the selection the widget asked for. Refresh (or a new day) fetches.
@@ -94,7 +100,8 @@ export default function Command(props: LaunchProps<{ launchContext?: LaunchConte
   const [searchText, setSearchText] = useState("");
 
   const firstKeyOf = (meal: MealName) => (data ? fullMealDishes(data, hall, weekday, meal)[0]?.dish.key : undefined);
-  const selectedItemId = weekday === initialDay ? firstKeyOf(initialMeal) : undefined;
+  const initialSelected = weekday === initial.day ? firstKeyOf(initial.meal) : undefined;
+  const selectedItemId = !userMoved && !searchText.trim() ? initialSelected : undefined;
 
   const dayDropdown = (
     <List.Dropdown tooltip="Day" value={weekday} onChange={setWeekday}>
@@ -113,7 +120,10 @@ export default function Command(props: LaunchProps<{ launchContext?: LaunchConte
       <Action
         title={`Show ${hallTitle(otherHall)}`}
         icon={Icon.Switch}
-        shortcut={{ macOS: { modifiers: ["cmd"], key: "h" }, Windows: { modifiers: ["ctrl"], key: "h" } }}
+        shortcut={{
+          macOS: { modifiers: ["cmd", "shift"], key: "h" },
+          Windows: { modifiers: ["ctrl", "shift"], key: "h" },
+        }}
         onAction={() => setHall(otherHall)}
       />
       <Action title="Open Mess Registration" icon="icon-mess.png" onAction={openMessRegistration} />
@@ -133,6 +143,9 @@ export default function Command(props: LaunchProps<{ launchContext?: LaunchConte
       searchBarPlaceholder={`Search ${hallTitle(hall)} dishes`}
       searchBarAccessory={dayDropdown}
       selectedItemId={selectedItemId}
+      onSelectionChange={(id) => {
+        if (id && id !== initialSelected) setUserMoved(true);
+      }}
       filtering
       onSearchTextChange={setSearchText}
     >
@@ -150,14 +163,14 @@ export default function Command(props: LaunchProps<{ launchContext?: LaunchConte
           description={`No ${hallTitle(hall)} dish on ${weekday} matches "${searchText.trim()}".`}
           actions={<ActionPanel>{commonActions}</ActionPanel>}
         />
-      ) : (
+      ) : data ? (
         <List.EmptyView
           icon={Icon.MugSteam}
           title="No Menu Listed"
           description={`${hallTitle(hall)} has no menu for ${weekday}.`}
           actions={<ActionPanel>{commonActions}</ActionPanel>}
         />
-      )}
+      ) : null}
       {data
         ? meals.map(({ meal, start, end }) => {
             const rows = fullMealDishes(data, hall, weekday, meal);
@@ -171,6 +184,7 @@ export default function Command(props: LaunchProps<{ launchContext?: LaunchConte
                     key={dish.key}
                     id={dish.key}
                     title={dish.name}
+                    keywords={[dish.fullName, meal, ...(dish.additional ? ["extra", "additional"] : [])]}
                     accessories={dish.additional ? [{ text: dish.price ?? "Extra", tooltip: "Paid extra" }] : undefined}
                     detail={<List.Item.Detail markdown={dishMarkdown(dish)} />}
                     actions={

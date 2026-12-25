@@ -1,5 +1,6 @@
 import { Cache } from "@raycast/api";
 import { showFailureToast, useCachedPromise } from "@raycast/utils";
+import { createHash } from "node:crypto";
 import { useRef } from "react";
 import { OffCampusError } from "./api";
 import { showError } from "./errors";
@@ -15,6 +16,11 @@ function ago(ms: number): string {
   return `${Math.round(h / 24)} d ago`;
 }
 
+function fnKey(fn: (...args: never[]) => unknown): string {
+  const hash = createHash("sha1").update(fn.toString()).digest("hex").slice(0, 12);
+  return fn.name ? `${fn.name}:${hash}` : hash;
+}
+
 /**
  * Loads from Disha with the last result shown immediately from cache and refreshed in the
  * foreground, attaching a Retry action to failure toasts.
@@ -26,7 +32,7 @@ export function useDisha<T, A extends unknown[]>(
 ) {
   const retryRef = useRef<() => void>(undefined);
   const hasDataRef = useRef(false);
-  const key = `${fn.name}:${JSON.stringify(args)}`;
+  const key = `${fnKey(fn)}:${JSON.stringify(args)}`;
   const result = useCachedPromise(fn, args, {
     execute: options.execute,
     keepPreviousData: true,
@@ -42,7 +48,13 @@ export function useDisha<T, A extends unknown[]>(
         void showFailureToast(e, {
           title: at ? `Off Campus · Saved ${ago(Date.now() - at)}` : "Off Campus · Showing saved data",
           message: "Connect to IITH VPN",
-          primaryAction: { title: "Retry", onAction: () => retryRef.current?.() },
+          primaryAction: {
+            title: "Retry",
+            onAction: (toast) => {
+              toast.hide();
+              retryRef.current?.();
+            },
+          },
         });
         return;
       }
